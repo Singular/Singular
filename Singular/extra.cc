@@ -574,6 +574,9 @@ BOOLEAN jjSYSTEM(leftv res, leftv args)
         #ifdef HAVE_RWBORDER
           TEST_FOR("rwborder")
         #endif
+        #ifdef HAVE_SPASM
+          TEST_FOR("spasm")
+        #endif
         #ifdef OM_NDEBUG
           TEST_FOR("om_ndebug")
         #endif
