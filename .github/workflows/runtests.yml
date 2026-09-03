@@ -100,7 +100,7 @@ jobs:
               "-DCMAKE_SHARED_LINKER_FLAGS=-framework Accelerate"
             )
           elif [ "$RUNNER_OS" == "Linux" ]; then
-            cmake_args+=("-DCMAKE_C_FLAGS=-Wno-error=format-truncation")
+            cmake_args+=("-DCMAKE_C_FLAGS=-Wno-error=format-truncation -Wno-error=unused-result")
           fi
           pkg-config --exists givaro fflas-ffpack
           cmake -S .ci/spasm -B .ci/spasm/build "${cmake_args[@]}"
