@@ -29,9 +29,9 @@ KSCphiDimExact(X,5);
 LIB "nonGeneralTypeSurfacesP4.lib";
 
 // Singular suppresses trailing zero rows when a module has no explicit
-// ambient-rank attribute.  This K3 surface has a five-row canonical
-// presentation but its unique canonical section uses only the first row.
-// Preserve all five rows on the raw basis and exercise the classifier's
+// ambient-rank attribute. After pruning, this K3 surface has a three-row
+// canonical presentation but its unique canonical section uses only the first
+// row. Preserve all three rows on the raw basis and exercise the classifier's
 // defensive scalarization through the public exact-map command.
 def RK=nonGeneralTypeSurfaceP4("k3_d8_pi6");
 setring RK;
@@ -112,6 +112,8 @@ def RS=nonGeneralTypeSurfaceP4("quintic_elliptic_scroll");
 setring RS;
 module linkageCanonical=KSCcanonicalModule(surfaceIdeal);
 attrib(linkageCanonical,"KSCcanonicalMethod");
+nrows(linkageCanonical)==
+  size(attrib(linkageCanonical,"KSCtrustedFrameImages"));
 list oldSupportData=sat(std(surfaceIdeal),maxideal(1));
 ideal oldSupport=std(oldSupportData[1]);
 module oldStructure=oldSupport;

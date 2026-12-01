@@ -971,7 +971,13 @@ EXAMPLE:
   residual=minbase(std(residual));
   if (size(residual)==0) { return(list(0)); }
 
-  module W=modulo(residual,completeIntersection);
+  matrix linkageGenerators[1][size(residual)]=residual;
+  matrix linkageRelations[1][size(completeIntersection)]=completeIntersection;
+  matrix linkageGeneratorMap;
+  matrix linkagePresentation=
+    prune_map(linkageGenerators,linkageRelations,linkageGeneratorMap);
+  module W=linkagePresentation;
+  residual=ideal(linkageGenerators*linkageGeneratorMap);
   int canonicalShift=deg(f)+deg(g)-nvars(basering);
   intvec weights;
   for (i=1; i<=size(residual); i++)
