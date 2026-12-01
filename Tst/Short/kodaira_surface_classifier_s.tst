@@ -113,6 +113,24 @@ list Adj=KSCadjunctionPrepass(cubic);
 Adj[1..3];
 find(Adj[4],"original classifier")>0;
 
+// The anticanonically embedded cubic surface has K_X+H=0.  Its complete
+// adjunction process must retain the constant map and terminate at a point,
+// without attempting a birational exceptional-locus calculation.
+AdjunctionProcess cubicAdjunction=KSCadjunctionProcess(cubic);
+cubicAdjunction.complete;
+cubicAdjunction.stopReason;
+cubicAdjunction.performedSteps;
+AdjunctionStep cubicStep=cubicAdjunction.steps[1];
+cubicStep.method;
+cubicStep.imageDimension;
+cubicStep.genericDegree;
+cubicStep.mapIsBirational;
+setring cubicStep.targetRing;
+nrows(cubicStep.coverMatrix),ncols(cubicStep.coverMatrix);
+cubicStep.exceptionalPointIdeal;
+cubicStep.exceptionalPointCount;
+setring R;
+
 // Automatic classifier-level backend selection must use the original path
 // whenever SpaSM cannot support the coefficient field.  The strict public
 // SpaSM section commands themselves are unchanged.
@@ -142,5 +160,31 @@ P12bad.classification;
 P12bad.algorithm;
 KSCminimalCanonicalTorsionOrder(P12bad);
 setring R;
+
+// A degree-two del Pezzo surface embedded by |-2K| has a mixed canonical
+// presentation.  Its adjunction map is the anticanonical double cover of P2,
+// not a birational blowdown.  Keep the certified map and stop before exceptional
+// point slices or another canonical-module computation.
+ring RDouble=31991,(a,b,c,d,e,f,w),dp;
+matrix veronese[3][3]=a,b,c,b,d,e,c,e,f;
+ideal doublePlane=minor(veronese,2),w^2-a^2-d^2-f^2;
+AdjunctionProcess doubleAdjunction=KSCadjunctionProcess(doublePlane);
+doubleAdjunction.complete;
+doubleAdjunction.stopReason;
+doubleAdjunction.performedSteps;
+doubleAdjunction.numericalData;
+AdjunctionStep doubleStep=doubleAdjunction.steps[1];
+doubleStep.method;
+doubleStep.imageDimension;
+doubleStep.genericDegree;
+doubleStep.mapIsBirational;
+doubleStep.moriStatus;
+setring doubleStep.sourceRing;
+size(doubleStep.sectionCoordinates);
+setring doubleStep.targetRing;
+doubleStep.targetIdeal;
+nrows(doubleStep.coverMatrix),ncols(doubleStep.coverMatrix);
+doubleStep.exceptionalPointIdeal;
+doubleStep.exceptionalPointCount;
 
 tst_status(1);$

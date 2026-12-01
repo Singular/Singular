@@ -186,4 +186,83 @@ KSCminimalCanonicalPowerIsTrivial(AA,5);
 find(AA.certificate,"Hilbert-function dimension")>0;
 find(AA.certificate,"slice degree 20 >= regularity bound 7")>0;
 
+// Retain the complete adjunction chain: every intermediate model, every
+// source/target pair, and every cover matrix must remain usable after return.
+def RAdj=nonGeneralTypeSurfaceP4("rational_d10_pi8");
+setring RAdj;
+AdjunctionProcess adjunction=KSCadjunctionProcess(surfaceIdeal);
+adjunction.complete;
+adjunction.stopReason;
+adjunction.performedSteps;
+adjunction.numericalData;
+size(adjunction.models);
+size(adjunction.steps);
+
+AdjunctionModel adjunctionModel;
+AdjunctionStep adjunctionStep;
+intvec modelDimensions;
+intvec ambientDimensions;
+intvec modelDegrees;
+intvec sectionalGenera;
+intvec sourceDimensions;
+intvec targetDimensions;
+intvec coverRows;
+intvec coverColumns;
+intvec contractedPoints;
+intvec genericDegrees;
+intvec birationalMaps;
+list adjunctionMethods;
+for (i=1; i<=size(adjunction.models); i++)
+{
+  adjunctionModel=adjunction.models[i];
+  modelDimensions[i]=adjunctionModel.dimension;
+  ambientDimensions[i]=adjunctionModel.ambientProjectiveDimension;
+  modelDegrees[i]=adjunctionModel.modelDegree;
+  sectionalGenera[i]=adjunctionModel.sectionalGenus;
+}
+for (i=1; i<=size(adjunction.steps); i++)
+{
+  adjunctionStep=adjunction.steps[i];
+  if ((adjunctionStep.sourceModelIndex!=i)
+      || (adjunctionStep.targetModelIndex!=i+1))
+  {
+    ERROR("the adjunction map indices do not match the model chain");
+  }
+  contractedPoints[i]=adjunctionStep.exceptionalPointCount;
+  setring adjunctionStep.sourceRing;
+  sourceDimensions[i]=dim(std(adjunctionStep.sourceIdeal))-1;
+  setring adjunctionStep.targetRing;
+  targetDimensions[i]=dim(std(adjunctionStep.targetIdeal))-1;
+  coverRows[i]=nrows(adjunctionStep.coverMatrix);
+  coverColumns[i]=ncols(adjunctionStep.coverMatrix);
+  genericDegrees[i]=adjunctionStep.genericDegree;
+  birationalMaps[i]=adjunctionStep.mapIsBirational;
+  adjunctionMethods[i]=adjunctionStep.method;
+}
+modelDimensions;
+ambientDimensions;
+modelDegrees;
+sectionalGenera;
+sourceDimensions;
+targetDimensions;
+coverRows;
+coverColumns;
+contractedPoints;
+genericDegrees;
+birationalMaps;
+adjunctionMethods;
+setring adjunction.terminalRing;
+dim(std(adjunction.terminalIdeal))-1;
+mult(std(adjunction.terminalIdeal));
+
+// A positive bound must stop before constructing the next canonical module.
+setring RAdj;
+AdjunctionProcess boundedAdjunction=KSCadjunctionProcess(surfaceIdeal,2);
+boundedAdjunction.complete;
+boundedAdjunction.stopReason;
+boundedAdjunction.performedSteps;
+boundedAdjunction.numericalData;
+size(boundedAdjunction.models);
+size(boundedAdjunction.steps);
+
 tst_status(1);$

@@ -38,13 +38,17 @@
 //         Math. Ann. 278 (1987), 593-603.
 //   [Ion] P. Ionescu, Generalized adjunction and applications,
 //         Math. Proc. Cambridge Philos. Soc. 99 (1986), 457-472.
+//   [Sch] F.-O. Schreyer, AdjunctionForSurfaces, Macaulay2 package,
+//         version 0.5 (2024),
+//         https://macaulay2.com/doc/Macaulay2/share/doc/Macaulay2/
+//         AdjunctionForSurfaces/html/index.html.
 //
 // Implementation note:
 //   The code uses standard library interfaces: Ext_R from homolog.lib, dimH and
 //   dimGradedPart from sheafcoh.lib, and sat from elim.lib.
 ///////////////////////////////////////////////////////////////////////////////
 
-version="version kodaira_surface_classifier.lib 0.11 Sep_2026";
+version="version kodaira_surface_classifier.lib 0.13 Dec_2026";
 category="Algebraic Geometry";
 
 info="
@@ -77,6 +81,19 @@ MAIN ONE-CALL ROUTINES:
       exact |5K| stage the same selected route is reused.  Public strict SpaSM
       section commands remain strict and contain no fallback.
 
+ADJUNCTION PROCESS:
+  KSCadjunctionProcess(I);
+      Carry out successive adjunction maps until the process terminates.  The
+      returned AdjunctionProcess contains every intermediate model, every map
+      with its cover matrix and exceptional-point ideal, and the terminal
+      object.  Fully linear presentations use Schreyer's tensor flip; mixed
+      presentations first use a certified full-rank linear pivot and fall back
+      to the graph of the complete section system when it is needed.
+      Surface covers are retained with their exact generic degree and stop the
+      birational process.  A positive second argument limits the number of
+      maps.  See Frank-Olaf Schreyer, AdjunctionForSurfaces, Macaulay2 package,
+      version 0.5 (2024).
+
 CANONICAL TORSION:
   KSCminimalCanonicalTorsionOrder(C);
       Return the exact order of the canonical bundle on the minimal model
@@ -99,6 +116,7 @@ TYPICAL CALLS:
   ideal X=x0^4+x1^4+x2^4+x3^4;
   KSCcanonicalModule(X);          // omega_X, with certified method attribute
   KSCauto(X);                     // standard classifier, no P_12
+  KSCadjunctionProcess(X);        // complete successive adjunction process
   KSChybrid(X);                   // same, with adjunction only if needed
   KSCauto(X,4,1,1);               // same, but turn on smoothness check
   KSCautoEconomical(X,4,1);       // stop before P_8 standard completion
@@ -170,6 +188,7 @@ REFERENCES ENCODED IN THE DECISION TREE:
 LIB "homolog.lib";
 LIB "sheafcoh.lib";
 LIB "elim.lib";
+LIB "polylib.lib";
 
 static proc mod_init()
 {
@@ -177,6 +196,49 @@ static proc mod_init()
     "ring baseRing, ideal inputIdeal, ideal saturatedIdeal, int keepData, int projectiveDimension, int codimension, int surfaceDegree, int smoothness, int smoothnessChecked, string classification, string kodairaDimension, intvec plurigenera, int irregularity, int minimalCanonicalTorsionOrder, int phi5Dimension, int phi6Dimension, int phiTestOrder, int phiTestDimension, int phiExactDimension, int subcanonical, int subcanonicalIndex, int ell, int fallbackMaxPlurigenus, string algorithm, int characteristic, string characteristicContext, string certificate, list diagnostics");
   system("install","ClassifiedSurface","print",KSCprintClassifiedSurface,1);
   system("install","ClassifiedSurface","string",KSCstringClassifiedSurface,4);
+  newstruct("AdjunctionModel",
+    "ring coordinateRing, ideal definingIdeal, int dimension, int ambientProjectiveDimension, int modelDegree, int sectionalGenus, int exceptionalPointCount");
+  newstruct("AdjunctionStep",
+    "int sourceModelIndex, int targetModelIndex, ring sourceRing, ideal sourceIdeal, ring targetRing, string targetRingName, string method, ideal sectionCoordinates, matrix coverMatrix, ideal targetIdeal, int imageDimension, int genericDegree, int mapIsBirational, int moriStatus, ideal exceptionalPointIdeal, int exceptionalPointCount");
+  newstruct("AdjunctionProcess",
+    "int complete, string stopReason, int requestedSteps, int performedSteps, intmat numericalData, list models, list steps, ring terminalRing, ideal terminalIdeal");
+  system("install","AdjunctionProcess","print",KSCprintAdjunctionProcess,1);
+  system("install","AdjunctionProcess","string",KSCstringAdjunctionProcess,4);
+}
+
+proc KSCstringAdjunctionProcess(AdjunctionProcess A)
+{
+  return("AdjunctionProcess(steps="+string(A.performedSteps)
+         +", complete="+string(A.complete)+")");
+}
+
+proc KSCprintAdjunctionProcess(AdjunctionProcess A)
+{
+  "AdjunctionProcess";
+  "  completed            : "+string(A.complete);
+  "  performed steps      : "+string(A.performedSteps);
+  "  stop reason          : "+A.stopReason;
+  "  numerical data       : model dimension; ambient dimension, degree, sectional genus, exceptional points from preceding map";
+  "                         (sectional genus is -1 when it is not defined)";
+  int i;
+  AdjunctionModel model;
+  for (i=1; i<=nrows(A.numericalData); i++)
+  {
+    model=A.models[i];
+    "    dim "+string(model.dimension)+": "
+           +string(A.numericalData[i,1])+", "
+           +string(A.numericalData[i,2])+", "
+           +string(A.numericalData[i,3])+", "
+           +string(A.numericalData[i,4]);
+  }
+  AdjunctionStep step;
+  for (i=1; i<=size(A.steps); i++)
+  {
+    step=A.steps[i];
+    "    map "+string(i)+": "+step.method
+      +", image dimension "+string(step.imageDimension)
+      +", generic degree "+string(step.genericDegree);
+  }
 }
 
 proc KSCstringClassifiedSurface(ClassifiedSurface C)
@@ -4056,6 +4118,1307 @@ EXAMPLE:
   if (size(#)==4) { return(KSCauto(I,#[1],#[2],#[3],#[4])); }
   if (size(#)==5) { return(KSCauto(I,#[1],#[2],#[3],#[4],#[5])); }
   ERROR("too many arguments for KSCclassifyAutomatic");
+}
+
+///////////////////////////////////////////////////////////////////////////////
+// Complete adjunction process.
+///////////////////////////////////////////////////////////////////////////////
+
+static proc KSCadjunctionUniqueSuffix()
+"USAGE:  KSCadjunctionUniqueSuffix();  internal dynamic-ring helper.
+RETURN: A suffix which avoids ring-name collisions between adjunction steps.
+EXAMPLE:
+  // internal: used by KSCadjunctionStep.
+"
+{
+  return("_"+string(timer)+"_"+string(random(1,1000000000)));
+}
+
+static proc KSCsectionalGenusFromIdeal(ideal J)
+"USAGE:  KSCsectionalGenusFromIdeal(J);  internal homogeneous surface or curve ideal.
+RETURN: The sectional genus of Proj(S/J); for a curve this is its arithmetic
+        genus, consistently with Oscar's adjunction process.
+MATH:   For a surface of degree d and sectional genus pi, the Hilbert
+        polynomial has linear coefficient d/2+1-pi.  hilbPoly returns twice
+        the polynomial coefficients, so pi=(d+2-h[2])/2.  For a curve its
+        Hilbert polynomial is d*n+1-pi, so pi=1-h[1].
+EXAMPLE:
+  // internal: numerical data for KSCadjunctionProcess.
+"
+{
+  ideal G=std(J);
+  int modelDimension=dim(G)-1;
+  if ((modelDimension<1) || (modelDimension>2))
+  {
+    ERROR("sectional genus is only implemented for curves and surfaces");
+  }
+  int d=mult(G);
+  intvec h=hilbPoly(G);
+  if (modelDimension==1)
+  {
+    if (size(h)<1) { ERROR("could not compute the curve Hilbert polynomial"); }
+    return(1-h[1]);
+  }
+  if (size(h)<2) { ERROR("could not compute the surface Hilbert polynomial"); }
+  return((d+2-h[2]) div 2);
+}
+
+static proc KSCisLinearlyNormal(ideal J)
+"USAGE:  KSCisLinearlyNormal(J);  internal saturated homogeneous surface ideal.
+RETURN: 1 if the embedding is certified linearly normal, 0 otherwise.
+MATH:   Linear normality is the equality between the degree-one part of S/J
+        and H^0(X,O_X(1)).
+EXAMPLE:
+  // internal: input validation for KSCadjunctionProcess.
+"
+{
+  module OX=KSCstructureModule(J);
+  return(dimGradedPart(OX,1)==dimH(0,OX,1));
+}
+
+static proc KSCadjunctionFreshVariableName(list usedNames,
+                                           string coefficientData,
+                                           string stem)
+"USAGE:  KSCadjunctionFreshVariableName(names,coefficients,stem);  internal.
+RETURN: A variable name not occurring among names or coefficient parameters.
+EXAMPLE:
+  // internal: dynamic rings used by the adjunction graph and degree count.
+"
+{
+  string answer=stem;
+  int collision=1;
+  int i;
+  while (collision)
+  {
+    collision=0;
+    for (i=1; i<=size(usedNames); i++)
+    {
+      if (usedNames[i]==answer) { collision=1; }
+    }
+    if (find(coefficientData,answer)>0) { collision=1; }
+    if (collision) { answer=answer+"_"; }
+  }
+  return(answer);
+}
+
+static proc KSCcanonicalAdjunctionData(module W, int h0Adj)
+"USAGE:  KSCcanonicalAdjunctionData(W,h0);  internal graded canonical presentation.
+RETURN: list [coordinateBasis,fullyLinear,linearRowCount,linearRows,fullRows].
+MATH:   fullRows is transpose(matrix(W)).  coordinateBasis certifies that its
+        columns are exactly a basis of H^0(omega_X(1)).  A row is linear only
+        when each nonzero entry has source degree exactly one.  The full
+        presentation is never truncated to decide the map.
+EXAMPLE:
+  // internal: KSCadjunctionProcess dispatches from the whole presentation.
+"
+{
+  matrix fullRows=transpose(matrix(W));
+  int coordinateBasis=0;
+  intvec weights;
+  int i; int j;
+  if (typeof(attrib(W,"isHomog"))!="string")
+  {
+    weights=attrib(W,"isHomog");
+    if ((size(weights)==nrows(W)) and (nrows(W)==h0Adj))
+    {
+      coordinateBasis=1;
+      for (i=1; (i<=size(weights)) and coordinateBasis; i++)
+      {
+        if (weights[i]!=1) { coordinateBasis=0; }
+      }
+    }
+  }
+
+  int linearRowCount=0;
+  int fullyLinear=1;
+  int rowIsLinear;
+  int rowIsNonzero;
+  for (i=1; i<=nrows(fullRows); i++)
+  {
+    rowIsLinear=1;
+    rowIsNonzero=0;
+    for (j=1; j<=ncols(fullRows); j++)
+    {
+      if (fullRows[i,j]!=0)
+      {
+        rowIsNonzero=1;
+        if (deg(fullRows[i,j])!=1) { rowIsLinear=0; }
+      }
+    }
+    if (rowIsLinear and rowIsNonzero) { linearRowCount++; }
+    else { fullyLinear=0; }
+  }
+
+  int storedLinearRows=linearRowCount;
+  if (storedLinearRows==0) { storedLinearRows=1; }
+  matrix linearRows[storedLinearRows][ncols(fullRows)];
+  int targetRow=0;
+  for (i=1; i<=nrows(fullRows); i++)
+  {
+    rowIsLinear=1;
+    rowIsNonzero=0;
+    for (j=1; j<=ncols(fullRows); j++)
+    {
+      if (fullRows[i,j]!=0)
+      {
+        rowIsNonzero=1;
+        if (deg(fullRows[i,j])!=1) { rowIsLinear=0; }
+      }
+    }
+    if (rowIsLinear and rowIsNonzero)
+    {
+      targetRow++;
+      linearRows[targetRow,1..ncols(fullRows)]=fullRows[i,1..ncols(fullRows)];
+    }
+  }
+  return(list(coordinateBasis,fullyLinear,linearRowCount,
+              linearRows,fullRows));
+}
+
+static proc KSCadjunctionSourceDegree(poly p, int sourceVariables)
+"USAGE:  KSCadjunctionSourceDegree(p,n);  internal graph helper.
+RETURN: The common degree in the first n variables, or -2 when it is not
+        homogeneous for that grading.
+EXAMPLE:
+  // internal: extracts source-linear equations from a bihomogeneous graph.
+"
+{
+  int answer=-1;
+  int termDegree;
+  int i;
+  intvec exponents;
+  poly term;
+  while (p!=0)
+  {
+    term=lead(p);
+    exponents=leadexp(term);
+    termDegree=0;
+    for (i=1; i<=sourceVariables; i++)
+    {
+      termDegree=termDegree+exponents[i];
+    }
+    if (answer<0) { answer=termDegree; }
+    if (termDegree!=answer) { return(-2); }
+    p=p-term;
+  }
+  return(answer);
+}
+
+static proc KSCadjunctionLinearImage(ideal J, matrix D)
+"USAGE:  KSCadjunctionLinearImage(J,D);  internal fully linear adjunction route.
+RETURN: list [targetRing,targetRingName,targetIdeal,coverMatrix].
+MATH:   This is Schreyer's tensor flip D(x)z=B(z)x followed by the
+        annihilator of coker(B).  It is used only when the whole canonical
+        presentation is linear and its columns are the complete section basis.
+EXAMPLE:
+  // internal: the fast route of KSCadjunctionStep.
+"
+{
+  def sourceRing=basering;
+  AdjunctionStep imageResult;
+  int relationCount=nrows(D);
+  int generatorCount=ncols(D);
+  int sourceVariables=nvars(sourceRing);
+  int i; int j; int k;
+
+  matrix linearCoefficients[relationCount]
+                           [sourceVariables*generatorCount];
+  for (i=1; i<=relationCount; i++)
+  {
+    for (j=1; j<=sourceVariables; j++)
+    {
+      for (k=1; k<=generatorCount; k++)
+      {
+        linearCoefficients[i,(j-1)*generatorCount+k]=
+          diff(D[i,k],var(j));
+      }
+    }
+  }
+
+  list sourceData=ring_list(sourceRing);
+  list targetVariables;
+  string coefficientData=string(sourceData[1]);
+  string variableName;
+  for (i=1; i<=generatorCount; i++)
+  {
+    variableName=KSCadjunctionFreshVariableName(
+      targetVariables,coefficientData,"@KSCadjunctionZ"+string(i));
+    targetVariables[i]=variableName;
+  }
+  string targetRingName="KSCadjunctionRing"
+    +KSCadjunctionUniqueSuffix()+"_"+string(generatorCount);
+  ring KSCadjunction_LINEAR_RING=
+    create_ring(sourceData[1],targetVariables,"dp");
+  execute("def "+targetRingName+"=KSCadjunction_LINEAR_RING;");
+  execute("def KSCadjunction_CREATED_RING="+targetRingName+";");
+  def targetRing=KSCadjunction_CREATED_RING;
+  kill KSCadjunction_CREATED_RING;
+
+  matrix mappedCoefficients=imap(sourceRing,linearCoefficients);
+  matrix coverMatrix[relationCount][sourceVariables];
+  for (i=1; i<=relationCount; i++)
+  {
+    for (j=1; j<=sourceVariables; j++)
+    {
+      for (k=1; k<=generatorCount; k++)
+      {
+        coverMatrix[i,j]=coverMatrix[i,j]
+          +mappedCoefficients[i,(j-1)*generatorCount+k]*var(k);
+      }
+    }
+  }
+
+  // Schreyer's Macaulay2 matrices act on row vectors.  Transposition gives
+  // Singular's column-module presentation of the same cokernel.
+  module adjointRelations=transpose(coverMatrix);
+  module adjointStandard=std(adjointRelations);
+  ideal nextIdeal=
+    quotient(adjointStandard,freemodule(nrows(adjointRelations)));
+  nextIdeal=minbase(std(nextIdeal));
+  imageResult.targetRing=targetRing;
+  imageResult.targetRingName=targetRingName;
+  imageResult.targetIdeal=nextIdeal;
+  imageResult.coverMatrix=coverMatrix;
+  execute("keepring "+targetRingName+";");
+  setring sourceRing;
+  return(imageResult);
+}
+
+static proc KSCadjunctionLinearPivot(ideal J, matrix linearRows)
+"USAGE:  KSCadjunctionLinearPivot(J,L);  internal mixed-presentation helper.
+RETURN: list [found,E,delta].  If found=1, E consists of r-1 constant linear
+        combinations of the rows of L and delta is a nonzero compressed
+        maximal minor modulo J.
+MATH:   On delta!=0 the equations E(x)z=0 have a unique projective target
+        point.  A random compression only searches for a witness; reducing a
+        nonzero determinant modulo J is an exact rank certificate.
+EXAMPLE:
+  // internal: avoids high-degree scalar graphs when the linear rows suffice.
+"
+{
+  int sectionCount=ncols(linearRows);
+  int requiredRank=sectionCount-1;
+  matrix unavailable[1][sectionCount];
+  if ((requiredRank<1) or (nrows(linearRows)<requiredRank))
+  {
+    return(list(0,unavailable,0));
+  }
+  ideal sourceStandard=std(J);
+  matrix rowCompression[requiredRank][nrows(linearRows)];
+  matrix columnCompression[sectionCount][requiredRank];
+  matrix independentRows[requiredRank][sectionCount];
+  matrix squarePivot[requiredRank][requiredRank];
+  poly delta;
+  int attempt; int i; int j;
+  for (attempt=1; attempt<=12; attempt++)
+  {
+    for (i=1; i<=requiredRank; i++)
+    {
+      for (j=1; j<=nrows(linearRows); j++)
+      {
+        rowCompression[i,j]=random(-30000,30000);
+      }
+    }
+    for (i=1; i<=sectionCount; i++)
+    {
+      for (j=1; j<=requiredRank; j++)
+      {
+        columnCompression[i,j]=random(-30000,30000);
+      }
+    }
+    independentRows=rowCompression*linearRows;
+    squarePivot=independentRows*columnCompression;
+    delta=det(squarePivot);
+    if (reduce(delta,sourceStandard)!=0)
+    {
+      return(list(1,independentRows,delta));
+    }
+  }
+  return(list(0,unavailable,0));
+}
+
+static proc KSCadjunctionGraphImage(ideal J, ideal sectionCoordinates,
+                                    matrix pivotRows, poly pivotDelta,
+                                    int useLinearPivot)
+"USAGE:  KSCadjunctionGraphImage(J,sections,E,delta,usePivot);  internal mixed adjunction route.
+RETURN: list [targetRing,targetRingName,targetIdeal,coverMatrix].
+MATH:   When usePivot=1, the rank certificate delta!=0 makes E(x)z=0 the graph
+        on a dense open; saturation takes its closure.  Otherwise, sections
+        f_i in one certified rational frame define the graph by
+        z_i*f_1-z_1*f_i.  Elimination gives the image.  Equations of source
+        degree one give the exact target-ring relation module and hence
+        coverMatrix.  This follows Schreyer's slowAdjunctionCalculation, with
+        automatic mixed-case dispatch and pivot certification added here.
+EXAMPLE:
+  // internal: mixed presentations in KSCadjunctionStep use this route.
+"
+{
+  def sourceRing=basering;
+  AdjunctionStep imageResult;
+  int sourceVariables=nvars(sourceRing);
+  int sectionCount=size(sectionCoordinates);
+  if (useLinearPivot) { sectionCount=ncols(pivotRows); }
+  if (sectionCount<1) { ERROR("an adjunction graph needs a nonempty section basis"); }
+  ideal sourceStandard=std(J);
+  int pivot=0;
+  int i; int j;
+  if (!useLinearPivot)
+  {
+    for (i=1; (i<=sectionCount) and (pivot==0); i++)
+    {
+      if (reduce(sectionCoordinates[i],sourceStandard)!=0) { pivot=i; }
+    }
+    if (pivot==0)
+    {
+      ERROR("the certified adjunction section basis vanished on the source");
+    }
+  }
+
+  ideal pivotEntries;
+  ideal pivotDeltaContainer;
+  int pivotRowCount=0;
+  if (useLinearPivot)
+  {
+    pivotRowCount=nrows(pivotRows);
+    pivotDeltaContainer=pivotDelta;
+    for (i=1; i<=pivotRowCount; i++)
+    {
+      for (j=1; j<=sectionCount; j++)
+      {
+        pivotEntries[(i-1)*sectionCount+j]=pivotRows[i,j];
+      }
+    }
+  }
+
+  list sourceData=ring_list(sourceRing);
+  list graphVariables=sourceData[2];
+  list targetVariables;
+  string coefficientData=string(sourceData[1]);
+  string variableName;
+  for (i=1; i<=sectionCount; i++)
+  {
+    variableName=KSCadjunctionFreshVariableName(
+      graphVariables,coefficientData,"@KSCadjunctionZ"+string(i));
+    graphVariables[sourceVariables+i]=variableName;
+    targetVariables[i]=variableName;
+  }
+
+  ring KSCadjunction_GRAPH_RING=
+    create_ring(sourceData[1],graphVariables,
+      "(dp("+string(sourceVariables)+"),dp("+string(sectionCount)+"))");
+  def graphRing=basering;
+  ideal sourceImages;
+  for (i=1; i<=sourceVariables; i++) { sourceImages[i]=var(i); }
+  ideal graphIdeal=imap(sourceRing,J);
+  ideal saturationIdeal;
+  if (useLinearPivot)
+  {
+    ideal mappedPivotEntries=imap(sourceRing,pivotEntries);
+    matrix mappedPivotRows[pivotRowCount][sectionCount];
+    for (i=1; i<=pivotRowCount; i++)
+    {
+      for (j=1; j<=sectionCount; j++)
+      {
+        mappedPivotRows[i,j]=mappedPivotEntries[(i-1)*sectionCount+j];
+      }
+    }
+    matrix targetColumn[sectionCount][1];
+    for (i=1; i<=sectionCount; i++)
+    {
+      targetColumn[i,1]=var(sourceVariables+i);
+    }
+    matrix incidence=mappedPivotRows*targetColumn;
+    graphIdeal=graphIdeal,ideal(incidence);
+    ideal mappedPivotDeltaContainer=imap(sourceRing,pivotDeltaContainer);
+    poly mappedPivotDelta=mappedPivotDeltaContainer[1];
+    saturationIdeal=ideal(mappedPivotDelta);
+  }
+  else
+  {
+    ideal mappedSections=imap(sourceRing,sectionCoordinates);
+    for (i=1; i<=sectionCount; i++)
+    {
+      if (i!=pivot)
+      {
+        graphIdeal=graphIdeal,
+          var(sourceVariables+i)*mappedSections[pivot]
+            -var(sourceVariables+pivot)*mappedSections[i];
+      }
+    }
+    saturationIdeal=ideal(mappedSections[pivot]);
+  }
+  list saturatedGraph=sat(std(graphIdeal),saturationIdeal);
+  graphIdeal=saturatedGraph[1];
+  ideal graphStandard=std(graphIdeal);
+
+  poly sourceProduct=1;
+  for (i=1; i<=sourceVariables; i++)
+  {
+    sourceProduct=sourceProduct*var(i);
+  }
+  ideal imageInGraph=eliminate(graphStandard,sourceProduct);
+
+  ideal sourceLinearEquations;
+  int sourceLinearCount=0;
+  for (i=1; i<=size(graphStandard); i++)
+  {
+    if (KSCadjunctionSourceDegree(graphStandard[i],sourceVariables)==1)
+    {
+      sourceLinearCount++;
+      sourceLinearEquations[sourceLinearCount]=graphStandard[i];
+    }
+  }
+  ideal graphCoefficientEntries;
+  for (i=1; i<=sourceLinearCount; i++)
+  {
+    for (j=1; j<=sourceVariables; j++)
+    {
+      graphCoefficientEntries[(i-1)*sourceVariables+j]=
+        diff(sourceLinearEquations[i],var(j));
+    }
+  }
+
+  string targetRingName="KSCadjunctionRing"
+    +KSCadjunctionUniqueSuffix()+"_"+string(sectionCount);
+  ring KSCadjunction_GRAPH_TARGET_RING=
+    create_ring(ring_list(sourceRing)[1],targetVariables,"dp");
+  execute("def "+targetRingName+"=KSCadjunction_GRAPH_TARGET_RING;");
+  execute("def KSCadjunction_CREATED_RING="+targetRingName+";");
+  def targetRing=KSCadjunction_CREATED_RING;
+  kill KSCadjunction_CREATED_RING;
+
+  ideal graphToTargetImages;
+  for (i=1; i<=sourceVariables; i++) { graphToTargetImages[i]=0; }
+  for (i=1; i<=sectionCount; i++)
+  {
+    graphToTargetImages[sourceVariables+i]=var(i);
+  }
+  map graphToTarget=graphRing,graphToTargetImages;
+  ideal nextIdeal=minbase(std(graphToTarget(imageInGraph)));
+
+  module graphRelations;
+  if (sourceLinearCount>0)
+  {
+    ideal mappedCoefficientEntries=graphToTarget(graphCoefficientEntries);
+    matrix mappedCoefficients[sourceLinearCount][sourceVariables];
+    for (i=1; i<=sourceLinearCount; i++)
+    {
+      for (j=1; j<=sourceVariables; j++)
+      {
+        mappedCoefficients[i,j]=
+          mappedCoefficientEntries[(i-1)*sourceVariables+j];
+      }
+    }
+    graphRelations=transpose(mappedCoefficients);
+  }
+  vector targetRelation;
+  for (i=1; i<=size(nextIdeal); i++)
+  {
+    if (nextIdeal[i]!=0)
+    {
+      for (j=1; j<=sourceVariables; j++)
+      {
+        targetRelation=nextIdeal[i]*gen(j);
+        graphRelations=graphRelations,targetRelation;
+      }
+    }
+  }
+
+  matrix coverMatrix[1][sourceVariables];
+  if (size(graphRelations)>0)
+  {
+    graphRelations=minbase(std(graphRelations));
+    coverMatrix=transpose(matrix(graphRelations));
+  }
+  imageResult.targetRing=targetRing;
+  imageResult.targetRingName=targetRingName;
+  imageResult.targetIdeal=nextIdeal;
+  imageResult.coverMatrix=coverMatrix;
+  execute("keepring "+targetRingName+";");
+  setring sourceRing;
+  return(imageResult);
+}
+
+static proc KSCadjunctionProjectedDegree(ideal Q, int coefficientVariables)
+"USAGE:  KSCadjunctionProjectedDegree(Q,n);  internal block-staircase helper.
+RETURN: The vector-space dimension over the rational function field in the
+        last two variables, counted from projected leading monomials.
+MATH:   The first n variables are algebraic variables and the final two form
+        a transcendence basis.  Projecting a block standard basis's leading
+        monomials to the first block gives the exact localized staircase.
+EXAMPLE:
+  // internal: exact generic degree of a surface adjunction map.
+"
+{
+  if (coefficientVariables==0)
+  {
+    if (std(Q)[1]!=0)
+    {
+      ERROR("the selected target coordinates are not algebraically independent");
+    }
+    return(1);
+  }
+  ideal leadingTerms=lead(std(Q));
+  def blockRing=basering;
+  list blockData=ring_list(blockRing);
+  list algebraicNames;
+  int i;
+  for (i=1; i<=coefficientVariables; i++)
+  {
+    algebraicNames[i]=blockData[2][i];
+  }
+  ring KSCadjunction_STAIRCASE_RING=
+    create_ring(blockData[1],algebraicNames,"dp");
+  ideal stripImages;
+  for (i=1; i<=coefficientVariables; i++)
+  {
+    stripImages[i]=var(i);
+  }
+  stripImages[coefficientVariables+1]=1;
+  stripImages[coefficientVariables+2]=1;
+  map stripParameters=blockRing,stripImages;
+  ideal projectedLeadingTerms=stripParameters(leadingTerms);
+  int answer=vdim(std(projectedLeadingTerms));
+  setring blockRing;
+  if (answer<=0)
+  {
+    ERROR("the projected leading-term staircase is not finite and nonempty");
+  }
+  return(answer);
+}
+
+static proc KSCadjunctionTargetFieldDegree(ideal targetIdeal)
+"USAGE:  KSCadjunctionTargetFieldDegree(IY);  internal target surface ideal.
+RETURN: list [degree,z0,z1,z2], where the three target variables are a
+        Noether normalization and degree=[k(Y):k(z1/z0,z2/z0)].
+EXAMPLE:
+  // internal: denominator of the exact generic map degree.
+"
+{
+  def targetRing=basering;
+  ideal targetStandard=std(targetIdeal);
+  if (dim(targetStandard)!=3)
+  {
+    ERROR("generic degree is only defined here for a surface image");
+  }
+  intvec independent=indepSet(targetStandard);
+  int selected=0;
+  int z0; int z1; int z2;
+  int i;
+  for (i=1; i<=nvars(targetRing); i++)
+  {
+    if (independent[i])
+    {
+      selected++;
+      if (selected==1) { z0=i; }
+      if (selected==2) { z1=i; }
+      if (selected==3) { z2=i; }
+    }
+  }
+  if (selected!=3)
+  {
+    ERROR("could not find three independent homogeneous target coordinates");
+  }
+
+  list targetData=ring_list(targetRing);
+  list affineNames;
+  int coefficientVariables=0;
+  for (i=1; i<=nvars(targetRing); i++)
+  {
+    if ((i!=z0) and (i!=z1) and (i!=z2))
+    {
+      coefficientVariables++;
+      affineNames[coefficientVariables]=targetData[2][i];
+    }
+  }
+  if (coefficientVariables==0)
+  {
+    return(list(1,z0,z1,z2));
+  }
+  string coefficientData=string(targetData[1]);
+  string t1Name=KSCadjunctionFreshVariableName(
+    affineNames,coefficientData,"@KSCadjunctionT1");
+  affineNames[coefficientVariables+1]=t1Name;
+  string t2Name=KSCadjunctionFreshVariableName(
+    affineNames,coefficientData,"@KSCadjunctionT2");
+  affineNames[coefficientVariables+2]=t2Name;
+
+  ring KSCadjunction_TARGET_DEGREE_RING=
+    create_ring(targetData[1],affineNames,
+      "(dp("+string(coefficientVariables)+"),dp(2))");
+  ideal targetImages;
+  int position=0;
+  for (i=1; i<=nvars(targetRing); i++)
+  {
+    if (i==z0) { targetImages[i]=1; }
+    else
+    {
+      if (i==z1) { targetImages[i]=var(coefficientVariables+1); }
+      else
+      {
+        if (i==z2) { targetImages[i]=var(coefficientVariables+2); }
+        else
+        {
+          position++;
+          targetImages[i]=var(position);
+        }
+      }
+    }
+  }
+  map affineTarget=targetRing,targetImages;
+  ideal affineTargetIdeal=affineTarget(targetIdeal);
+  int answer=KSCadjunctionProjectedDegree(
+    affineTargetIdeal,coefficientVariables);
+  setring targetRing;
+  return(list(answer,z0,z1,z2));
+}
+
+static proc KSCadjunctionSourceFieldDegree(ideal J,
+                                           ideal sectionCoordinates,
+                                           int z0, int z1, int z2)
+"USAGE:  KSCadjunctionSourceFieldDegree(J,f,z0,z1,z2);  internal.
+RETURN: [k(X):k(f_z1/f_z0,f_z2/f_z0)] by an exact block staircase.
+NOTE:   This counts scheme length and therefore includes inseparable degree.
+EXAMPLE:
+  // internal: numerator of the exact generic map degree.
+"
+{
+  def sourceRing=basering;
+  ideal sourceStandard=std(J);
+  if (reduce(sectionCoordinates[z0],sourceStandard)==0)
+  {
+    ERROR("the selected target denominator vanishes on the source");
+  }
+  int sourceChart=0;
+  int i;
+  for (i=1; (i<=nvars(sourceRing)) and (sourceChart==0); i++)
+  {
+    if (reduce(var(i),sourceStandard)!=0) { sourceChart=i; }
+  }
+  if (sourceChart==0) { ERROR("could not find a dense affine source chart"); }
+
+  list sourceData=ring_list(sourceRing);
+  list affineNames;
+  int coefficientVariables=0;
+  for (i=1; i<=nvars(sourceRing); i++)
+  {
+    if (i!=sourceChart)
+    {
+      coefficientVariables++;
+      affineNames[coefficientVariables]=sourceData[2][i];
+    }
+  }
+  coefficientVariables++;
+  string coefficientData=string(sourceData[1]);
+  string inverseName=KSCadjunctionFreshVariableName(
+    affineNames,coefficientData,"@KSCadjunctionInverse");
+  affineNames[coefficientVariables]=inverseName;
+  string t1Name=KSCadjunctionFreshVariableName(
+    affineNames,coefficientData,"@KSCadjunctionT1");
+  affineNames[coefficientVariables+1]=t1Name;
+  string t2Name=KSCadjunctionFreshVariableName(
+    affineNames,coefficientData,"@KSCadjunctionT2");
+  affineNames[coefficientVariables+2]=t2Name;
+
+  ring KSCadjunction_SOURCE_DEGREE_RING=
+    create_ring(sourceData[1],affineNames,
+      "(dp("+string(coefficientVariables)+"),dp(2))");
+  ideal sourceImages;
+  int position=0;
+  for (i=1; i<=nvars(sourceRing); i++)
+  {
+    if (i==sourceChart) { sourceImages[i]=1; }
+    else
+    {
+      position++;
+      sourceImages[i]=var(position);
+    }
+  }
+  map affineSource=sourceRing,sourceImages;
+  ideal affineSourceIdeal=affineSource(J);
+  ideal affineSections=affineSource(sectionCoordinates);
+  poly denominatorSection=affineSections[z0];
+  ideal degreeIdeal=affineSourceIdeal,
+    affineSections[z1]-var(coefficientVariables+1)*denominatorSection,
+    affineSections[z2]-var(coefficientVariables+2)*denominatorSection,
+    var(coefficientVariables)*denominatorSection-1;
+  int answer=KSCadjunctionProjectedDegree(
+    degreeIdeal,coefficientVariables);
+  setring sourceRing;
+  return(answer);
+}
+
+static proc KSCcoverCertifiesBirational(matrix B,
+                                        ideal targetIdeal)
+"USAGE:  KSCcoverCertifiesBirational(B,IY);  internal exact one-sided test.
+RETURN: 1 when a compressed maximal minor is nonzero modulo IY, else 0.
+MATH:   Rank n for n+1 source coordinates leaves one projective source point
+        over k(Y), so the nonempty generic graph fiber has scheme degree one.
+        Random compression only searches for a witness; a nonzero remainder is
+        an exact certificate, while failure makes no claim.
+EXAMPLE:
+  // internal: avoids a graph calculation on ordinary linear blowdowns.
+"
+{
+  int requiredRank=ncols(B)-1;
+  if (requiredRank<1) { return(1); }
+  if (nrows(B)<requiredRank) { return(0); }
+  ideal targetStandard=std(targetIdeal);
+  matrix left[requiredRank][nrows(B)];
+  matrix right[ncols(B)][requiredRank];
+  matrix compressed[requiredRank][requiredRank];
+  int attempt; int i; int j;
+  for (attempt=1; attempt<=12; attempt++)
+  {
+    for (i=1; i<=requiredRank; i++)
+    {
+      for (j=1; j<=nrows(B); j++)
+      {
+        left[i,j]=random(-30000,30000);
+      }
+    }
+    for (i=1; i<=ncols(B); i++)
+    {
+      for (j=1; j<=requiredRank; j++)
+      {
+        right[i,j]=random(-30000,30000);
+      }
+    }
+    compressed=left*B*right;
+    if (reduce(det(compressed),targetStandard)!=0) { return(1); }
+  }
+  return(0);
+}
+
+static proc KSCadjunctionTransverseSlices(ideal J)
+"USAGE:  KSCadjunctionTransverseSlices(J);  internal birational helper.
+RETURN: Three source hyperplanes with empty common projective intersection on X.
+EXAMPLE:
+  // internal: exceptional-point computation after degree one is certified.
+"
+{
+  int sourceVariables=nvars(basering);
+  matrix sliceMatrix[3][sourceVariables];
+  matrix sourceVariableColumn[sourceVariables][1];
+  matrix sliceForms[3][1];
+  ideal sliceIdeal;
+  int i; int j; int attempt;
+  for (i=1; i<=sourceVariables; i++)
+  {
+    sourceVariableColumn[i,1]=var(i);
+  }
+  for (attempt=1; attempt<=100; attempt++)
+  {
+    for (i=1; i<=3; i++)
+    {
+      for (j=1; j<=sourceVariables; j++)
+      {
+        sliceMatrix[i,j]=random(-30000,30000);
+      }
+    }
+    sliceForms=sliceMatrix*sourceVariableColumn;
+    sliceIdeal=J,ideal(sliceForms);
+    if (dim(std(sliceIdeal))==0) { return(sliceMatrix); }
+  }
+  ERROR("could not find three transverse linear forms in 100 attempts");
+}
+
+static proc KSCadjunctionExceptionalPoints(matrix coverMatrix,
+                                           matrix mappedSlice)
+"USAGE:  KSCadjunctionExceptionalPoints(B,L);  internal birational helper.
+RETURN: list [pointIdeal,count] for exceptional curves contracted by the map.
+EXAMPLE:
+  // internal: called only for a certified degree-one surface image.
+"
+{
+  int sourceVariables=ncols(coverMatrix);
+  ideal exceptionalPointIdeal=0;
+  int i; int j;
+  int pivot; int column;
+  matrix kernelMatrix[sourceVariables][sourceVariables-1];
+  matrix pointPresentation;
+  module pointRelations;
+  ideal onePointSet;
+  for (i=1; i<=3; i++)
+  {
+    pivot=0;
+    for (j=1; (j<=sourceVariables) and (pivot==0); j++)
+    {
+      if (mappedSlice[i,j]!=0) { pivot=j; }
+    }
+    if (pivot==0) { ERROR("internal error: a transverse slice row vanished"); }
+    kernelMatrix=0;
+    column=1;
+    for (j=1; j<=sourceVariables; j++)
+    {
+      if (j!=pivot)
+      {
+        kernelMatrix[j,column]=1;
+        kernelMatrix[pivot,column]=
+          -mappedSlice[i,j]/mappedSlice[i,pivot];
+        column++;
+      }
+    }
+    pointPresentation=coverMatrix*kernelMatrix;
+    pointRelations=transpose(pointPresentation);
+    onePointSet=
+      quotient(std(pointRelations),freemodule(nrows(pointRelations)));
+    exceptionalPointIdeal=exceptionalPointIdeal+onePointSet;
+  }
+  exceptionalPointIdeal=KSCsatIdeal(exceptionalPointIdeal);
+  exceptionalPointIdeal=minbase(std(exceptionalPointIdeal));
+  int exceptionalPointCount=0;
+  if (dim(std(exceptionalPointIdeal))==1)
+  {
+    exceptionalPointCount=mult(std(exceptionalPointIdeal));
+  }
+  return(list(exceptionalPointIdeal,exceptionalPointCount));
+}
+
+static proc KSCadjunctionStep(ideal J, module W, int h0Adj)
+"USAGE:  KSCadjunctionStep(J,W,h0);  internal current surface and canonical module.
+RETURN: An AdjunctionStep with the exact image, forward map data, cover matrix,
+        image dimension, generic degree, and birational exceptional points.
+MATH:   A fully linear complete presentation uses Schreyer's tensor flip.  In
+        a mixed presentation, a rank-(r-1) linear pivot gives the same forward
+        map on a certified dense open.  Its flipped surface target is checked
+        by pullback and a rational-inverse witness; lower-dimensional targets
+        and failed candidates use the saturated graph.  When no rational
+        inverse exists, surface-image degree is counted exactly by two block
+        staircases and the tower law.  Curve and point images, and covers of
+        degree greater than one, are terminal and skip exceptional slices.
+EXAMPLE:
+  // internal: one iteration of KSCadjunctionProcess.
+"
+{
+  def sourceRing=basering;
+  AdjunctionStep stepResult;
+  stepResult.sourceRing=sourceRing;
+  stepResult.sourceIdeal=J;
+  stepResult.moriStatus=-1;
+  ideal emptySections=0;
+  stepResult.sectionCoordinates=emptySections;
+
+  list presentationData=KSCcanonicalAdjunctionData(W,h0Adj);
+  int coordinateBasis=presentationData[1];
+  int fullyLinear=presentationData[2];
+  int linearRowCount=presentationData[3];
+  matrix storedLinearRows=presentationData[4];
+  matrix fullRows=presentationData[5];
+  AdjunctionStep routeData;
+  ideal sectionCoordinates;
+  int sectionsAvailable=0;
+  int mixedLinearCandidate=0;
+  int preCertifiedDegreeOne=0;
+  list certifiedPivotData;
+  RankOneSheaf canonicalSheaf;
+  SectionSpace adjunctionSections;
+
+  if (coordinateBasis and fullyLinear)
+  {
+    stepResult.method="linear";
+    routeData=KSCadjunctionLinearImage(J,fullRows);
+  }
+  else
+  {
+    stepResult.method="graph";
+    int pivotRoute=0;
+    if (coordinateBasis and (linearRowCount>0))
+    {
+      matrix exactLinearRows[linearRowCount][ncols(fullRows)];
+      exactLinearRows=storedLinearRows[1..linearRowCount,1..ncols(fullRows)];
+      list pivotData=KSCadjunctionLinearPivot(J,exactLinearRows);
+      if (pivotData[1])
+      {
+        certifiedPivotData=pivotData;
+        routeData=KSCadjunctionLinearImage(J,exactLinearRows);
+        stepResult.method="linear-pivot";
+        mixedLinearCandidate=1;
+        pivotRoute=1;
+      }
+    }
+    if (!pivotRoute)
+    {
+      canonicalSheaf=KSCrankOneSheafWithBackend(W,J,"linear");
+      adjunctionSections=KSCcertifiedSectionSpace(canonicalSheaf,1);
+      sectionCoordinates=adjunctionSections.basis;
+      if (size(sectionCoordinates)!=h0Adj)
+      {
+        ERROR("the certified adjunction section basis has the wrong dimension");
+      }
+      sectionsAvailable=1;
+      stepResult.sectionCoordinates=sectionCoordinates;
+      matrix noPivotRows[1][h0Adj];
+      routeData=KSCadjunctionGraphImage(
+        J,sectionCoordinates,noPivotRows,0,0);
+    }
+  }
+
+  def activeTargetRing=routeData.targetRing;
+  string targetRingName=routeData.targetRingName;
+  setring activeTargetRing;
+  int imageDimension=dim(std(routeData.targetIdeal))-1;
+
+  // A surface candidate from the certified linear pivot can be checked by
+  // exact function-field degree below.  A lower-dimensional image needs the
+  // saturated incidence graph itself; a finite-rank cover cannot represent a
+  // fibration.
+  if (mixedLinearCandidate and (imageDimension!=2))
+  {
+    setring sourceRing;
+    matrix certifiedRows=certifiedPivotData[2];
+    poly certifiedDelta=certifiedPivotData[3];
+    routeData=KSCadjunctionGraphImage(
+      J,emptySections,certifiedRows,certifiedDelta,1);
+    activeTargetRing=routeData.targetRing;
+    targetRingName=routeData.targetRingName;
+    stepResult.method="graph";
+    mixedLinearCandidate=0;
+    setring activeTargetRing;
+    imageDimension=dim(std(routeData.targetIdeal))-1;
+  }
+
+  // For a mixed surface presentation, accept the linear-strand target only
+  // when its equations pull back to zero and its cover gives a rational
+  // inverse.  Otherwise construct the complete scalar graph before measuring
+  // a non-birational degree; this prevents an extraneous rank-drop component
+  // of the linear incidence from being mistaken for the image.
+  if (mixedLinearCandidate)
+  {
+    setring activeTargetRing;
+    ideal candidateTargetIdeal=routeData.targetIdeal;
+    matrix candidateCoverMatrix=routeData.coverMatrix;
+    setring sourceRing;
+    canonicalSheaf=KSCrankOneSheafWithBackend(W,J,"linear");
+    sectionCoordinates=canonicalSheaf.trivializationImages;
+    if (size(sectionCoordinates)!=h0Adj)
+    {
+      ERROR("the canonical rational frame has the wrong number of adjunction coordinates");
+    }
+    sectionsAvailable=1;
+    stepResult.sectionCoordinates=sectionCoordinates;
+    map candidatePullback=activeTargetRing,sectionCoordinates;
+    ideal pulledTargetIdeal=candidatePullback(candidateTargetIdeal);
+    ideal pullbackRemainder=reduce(pulledTargetIdeal,std(J));
+    int pullbackVanishes=1;
+    int pullbackIndex;
+    for (pullbackIndex=1;
+         (pullbackIndex<=size(pullbackRemainder)) and pullbackVanishes;
+         pullbackIndex++)
+    {
+      if (pullbackRemainder[pullbackIndex]!=0) { pullbackVanishes=0; }
+    }
+    int candidateHasInverse=0;
+    if (pullbackVanishes)
+    {
+      setring activeTargetRing;
+      candidateHasInverse=KSCcoverCertifiesBirational(
+        candidateCoverMatrix,candidateTargetIdeal);
+      setring sourceRing;
+    }
+    if (!candidateHasInverse)
+    {
+      matrix noPivotRows[1][h0Adj];
+      routeData=KSCadjunctionGraphImage(
+        J,sectionCoordinates,noPivotRows,0,0);
+      activeTargetRing=routeData.targetRing;
+      targetRingName=routeData.targetRingName;
+      stepResult.method="graph";
+      mixedLinearCandidate=0;
+    }
+    else { preCertifiedDegreeOne=1; }
+    setring activeTargetRing;
+    imageDimension=dim(std(routeData.targetIdeal))-1;
+  }
+
+  ideal stepTargetIdeal=routeData.targetIdeal;
+  matrix stepCoverMatrix=routeData.coverMatrix;
+  if ((imageDimension<0) or (imageDimension>2))
+  {
+    ERROR("the adjunction graph returned an impossible image dimension");
+  }
+
+  int genericDegree=0;
+  int mapIsBirational=0;
+  if (imageDimension==2)
+  {
+    int coverDegreeOne=preCertifiedDegreeOne;
+    if (!coverDegreeOne)
+    {
+      coverDegreeOne=
+        KSCcoverCertifiesBirational(stepCoverMatrix,stepTargetIdeal);
+    }
+    if (coverDegreeOne)
+    {
+      genericDegree=1;
+    }
+    else
+    {
+      if (!sectionsAvailable)
+      {
+        setring sourceRing;
+        canonicalSheaf=KSCrankOneSheafWithBackend(W,J,"linear");
+        adjunctionSections=KSCcertifiedSectionSpace(canonicalSheaf,1);
+        sectionCoordinates=adjunctionSections.basis;
+        if (size(sectionCoordinates)!=h0Adj)
+        {
+          ERROR("the certified adjunction section basis has the wrong dimension");
+        }
+        sectionsAvailable=1;
+        stepResult.sectionCoordinates=sectionCoordinates;
+        setring activeTargetRing;
+      }
+      list targetDegreeData=KSCadjunctionTargetFieldDegree(stepTargetIdeal);
+      int targetFieldDegree=targetDegreeData[1];
+      setring sourceRing;
+      int sourceFieldDegree=KSCadjunctionSourceFieldDegree(
+        J,sectionCoordinates,targetDegreeData[2],
+        targetDegreeData[3],targetDegreeData[4]);
+      setring activeTargetRing;
+      if ((sourceFieldDegree<=0) or (targetFieldDegree<=0)
+          or ((sourceFieldDegree mod targetFieldDegree)!=0))
+      {
+        ERROR("source and target field degrees violate the tower law");
+      }
+      genericDegree=sourceFieldDegree div targetFieldDegree;
+    }
+    if (genericDegree<1)
+    {
+      ERROR("a generically finite adjunction map has nonpositive degree");
+    }
+    if (genericDegree==1) { mapIsBirational=1; }
+  }
+
+  ideal exceptionalPointIdeal=1;
+  int exceptionalPointCount=0;
+  if (mapIsBirational)
+  {
+    setring sourceRing;
+    matrix sliceMatrix=KSCadjunctionTransverseSlices(J);
+    setring activeTargetRing;
+    matrix mappedSlice=imap(sourceRing,sliceMatrix);
+    list exceptionalData=
+      KSCadjunctionExceptionalPoints(stepCoverMatrix,mappedSlice);
+    exceptionalPointIdeal=exceptionalData[1];
+    exceptionalPointCount=exceptionalData[2];
+  }
+
+  stepResult.targetRing=activeTargetRing;
+  stepResult.targetRingName=targetRingName;
+  stepResult.coverMatrix=stepCoverMatrix;
+  stepResult.targetIdeal=stepTargetIdeal;
+  stepResult.imageDimension=imageDimension;
+  stepResult.genericDegree=genericDegree;
+  stepResult.mapIsBirational=mapIsBirational;
+  stepResult.exceptionalPointIdeal=exceptionalPointIdeal;
+  stepResult.exceptionalPointCount=exceptionalPointCount;
+  execute("keepring "+targetRingName+";");
+  return(stepResult);
+}
+
+proc KSCadjunctionProcess(ideal I, list #)
+"USAGE:  KSCadjunctionProcess(I[,steps]);  homogeneous ideal of a smooth linearly normal surface; steps>=0.
+RETURN: An AdjunctionProcess.  numericalData has one row per model and
+        columns [ambient projective dimension, degree, sectional genus,
+        exceptional points from the preceding map].  For a terminal curve the
+        sectional genus is its arithmetic genus; it is -1 when undefined.
+        models contains every AdjunctionModel,
+        including the initial and terminal objects.  steps[i] is the complete
+        record of the map models[i] -> models[i+1]: it retains both rings and
+        ideals, the coverMatrix presenting S_models[i](1) over the target
+        coordinate ring, the retained section tuple when graph or exact-degree
+        certification required it, the exact generic degree for a surface
+        image, and the contracted-point ideal when applicable.  terminalRing and
+        terminalIdeal give the last model directly.
+MATH:   Starting with X, this constructs the complete map |K_X+H| and replaces
+        X by its adjoint image only after birationality is certified.  A wholly
+        linear presentation uses the tensor flip and cokernel annihilator of
+        Frank-Olaf Schreyer, AdjunctionForSurfaces, Macaulay2 package, version
+        0.5 (2024).  In a mixed presentation, a nonzero rank-(r-1) pivot in the
+        linear rows certifies the forward map on a dense open.  Its flipped
+        cover is accepted for a surface image only after the candidate target
+        equations pull back to zero; otherwise the saturated graph of a
+        certified complete section basis is used, following that package's
+        graph calculation.  For a surface image the generic degree is exact
+        and includes inseparable degree.  A cover of degree greater than one, a
+        curve image, or a point image is stored and terminates the birational
+        process.  The default steps=0 runs to such a terminal map, an empty
+        adjoint system, or a fixed point.  A positive steps value stops after
+        at most that many maps.
+NOTE:   The basering on return is terminalRing.  The procedure does not test
+        smoothness.  complete is 1 for an empty system, a fixed point, a
+        non-birational surface cover, or a lower-dimensional terminal adjoint
+        image; stopReason records all exits.  Exceptional-point slices are
+        computed only for certified degree-one surface maps.  Every intermediate
+        target ring is exported under steps[i].targetRingName so its stored
+        ideal and cover matrix remain valid after the procedure returns.
+EXAMPLE:
+  LIB \"nonGeneralTypeSurfacesP4.lib\";
+  ring r=31991,(t),dp;
+  def B=nonGeneralTypeSurfaceP4(\"bordiga\");
+  setring B;
+  AdjunctionProcess A=KSCadjunctionProcess(surfaceIdeal);
+  A.numericalData; // rows (4,6,3,0) and (2,1,0,10)
+  size(A.models); size(A.steps);
+  AdjunctionStep firstStep=A.steps[1];
+  setring firstStep.targetRing;
+  nrows(firstStep.coverMatrix),ncols(firstStep.coverMatrix); // 4,5
+"
+{
+  if (size(#)>1) { ERROR("expected at most a step bound"); }
+  int requestedSteps=0;
+  if (size(#)>0) { requestedSteps=#[1]; }
+  if (requestedSteps<0) { ERROR("the adjunction step bound must be nonnegative"); }
+
+  def inputRing=basering;
+  list checked=KSCsurfaceData(I);
+  ideal currentIdeal=checked[1];
+  if (checked[2]!=2) { ERROR("the input is not a projective surface"); }
+  if (!homog(currentIdeal)) { ERROR("the surface ideal must be homogeneous"); }
+  if (!KSCisLinearlyNormal(currentIdeal))
+  {
+    ERROR("the surface embedding is not linearly normal");
+  }
+
+  int performedSteps=0;
+  int complete=0;
+  string stopReason="";
+  string terminalRingName="";
+  int safetyBound=64;
+  int nextDimension; int nextDegree; int nextGenus;
+  int exceptionalPointCount;
+  int previousRow;
+  int h0Adj;
+  AdjunctionStep adjunctionStep;
+  AdjunctionModel nextModel;
+
+  AdjunctionProcess processResult;
+  processResult.requestedSteps=requestedSteps;
+  intmat workingData[safetyBound+1][4];
+  processResult.numericalData=workingData;
+  processResult.numericalData[1,1]=nvars(basering)-1;
+  processResult.numericalData[1,2]=checked[4];
+  processResult.numericalData[1,3]=
+    KSCsectionalGenusFromIdeal(currentIdeal);
+  processResult.numericalData[1,4]=0;
+  AdjunctionModel initialModel;
+  initialModel.coordinateRing=inputRing;
+  initialModel.definingIdeal=currentIdeal;
+  initialModel.dimension=2;
+  initialModel.ambientProjectiveDimension=nvars(basering)-1;
+  initialModel.modelDegree=checked[4];
+  initialModel.sectionalGenus=processResult.numericalData[1,3];
+  initialModel.exceptionalPointCount=0;
+  processResult.models[1]=initialModel;
+  list emptyList;
+  processResult.steps=emptyList;
+
+  while (1)
+  {
+    if ((requestedSteps>0) and (performedSteps>=requestedSteps))
+    {
+      stopReason="requested step bound reached";
+      break;
+    }
+    if (performedSteps>=safetyBound)
+    {
+      stopReason="internal safety bound reached";
+      break;
+    }
+
+    module canonical=KSCcanonicalModuleFromSatIdeal(currentIdeal);
+    h0Adj=dimH(0,canonical,1);
+    if (h0Adj==0)
+    {
+      complete=1;
+      stopReason="empty adjoint system";
+      break;
+    }
+    adjunctionStep=KSCadjunctionStep(currentIdeal,canonical,h0Adj);
+    adjunctionStep.sourceModelIndex=performedSteps+1;
+    adjunctionStep.targetModelIndex=performedSteps+2;
+    terminalRingName=adjunctionStep.targetRingName;
+    // Every step owns data over its target ring.  Make that dynamically named
+    // ring global before the next iteration so all covers remain usable after
+    // this procedure has returned, not only the terminal one.
+    execute("export("+terminalRingName+");");
+    ideal currentIdeal=adjunctionStep.targetIdeal;
+    exceptionalPointCount=adjunctionStep.exceptionalPointCount;
+    performedSteps++;
+
+    ideal currentStandard=std(currentIdeal);
+    nextDimension=adjunctionStep.imageDimension;
+    if (nextDimension>2)
+    {
+      ERROR("internal error: an adjunction map increased the model dimension");
+    }
+    nextDegree=mult(currentStandard);
+    nextGenus=-1;
+    if (nextDimension>=1)
+    {
+      nextGenus=KSCsectionalGenusFromIdeal(currentIdeal);
+    }
+    processResult.numericalData[performedSteps+1,1]=nvars(basering)-1;
+    processResult.numericalData[performedSteps+1,2]=nextDegree;
+    processResult.numericalData[performedSteps+1,3]=nextGenus;
+    processResult.numericalData[performedSteps+1,4]=exceptionalPointCount;
+    nextModel.coordinateRing=basering;
+    nextModel.definingIdeal=currentIdeal;
+    nextModel.dimension=nextDimension;
+    nextModel.ambientProjectiveDimension=nvars(basering)-1;
+    nextModel.modelDegree=nextDegree;
+    nextModel.sectionalGenus=nextGenus;
+    nextModel.exceptionalPointCount=exceptionalPointCount;
+    processResult.models[size(processResult.models)+1]=nextModel;
+    processResult.steps[size(processResult.steps)+1]=adjunctionStep;
+
+    if (nextDimension<2)
+    {
+      complete=1;
+      stopReason="terminal adjoint image has projective dimension "
+                 +string(nextDimension);
+      break;
+    }
+
+    if (adjunctionStep.genericDegree>1)
+    {
+      complete=1;
+      stopReason="non-birational adjoint map of generic degree "
+                 +string(adjunctionStep.genericDegree);
+      break;
+    }
+
+    previousRow=performedSteps;
+    if ((exceptionalPointCount==0)
+        and (processResult.numericalData[previousRow,1]
+             ==nvars(basering)-1)
+        and (processResult.numericalData[previousRow,2]==nextDegree)
+        and (processResult.numericalData[previousRow,3]==nextGenus))
+    {
+      complete=1;
+      stopReason="adjunction fixed point";
+      break;
+    }
+  }
+
+  intmat data[performedSteps+1][4];
+  int i; int j;
+  for (i=1; i<=performedSteps+1; i++)
+  {
+    for (j=1; j<=4; j++)
+    {
+      data[i,j]=processResult.numericalData[i,j];
+    }
+  }
+
+  if (performedSteps>0) { execute("keepring "+terminalRingName+";"); }
+  processResult.complete=complete;
+  processResult.stopReason=stopReason;
+  processResult.performedSteps=performedSteps;
+  processResult.numericalData=data;
+  processResult.terminalRing=basering;
+  processResult.terminalIdeal=currentIdeal;
+  return(processResult);
 }
 
 ///////////////////////////////////////////////////////////////////////////////
