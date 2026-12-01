@@ -892,6 +892,7 @@ const struct sValCmd3 dArith3[]=
 #endif
 ,{D(jjNEWSTRUCT3),     NEWSTRUCT_CMD, NONE,     STRING_CMD, STRING_CMD, STRING_CMD, ALLOW_NC |ALLOW_RING}
 ,{D(jjPREIMAGE),       PREIMAGE_CMD, IDEAL_CMD, RING_CMD,  ANY_TYPE,   ANY_TYPE, ALLOW_PLURAL |ALLOW_RING}
+,{D(jjPRUNE_SUBQUOTIENT),PRUNE_MAP_CMD,MATRIX_CMD,MATRIX_CMD,MATRIX_CMD,IDHDL, ALLOW_PLURAL |ALLOW_RING}
 ,{D(jjRANDOM_Im),      RANDOM_CMD, INTMAT_CMD, INT_CMD,    INT_CMD,    INT_CMD, ALLOW_NC |ALLOW_RING}
 #ifdef SINGULAR_4_2
 ,{D(jjRANDOM_CF),      RANDOM_CMD, CNUMBER_CMD, CNUMBER_CMD, CNUMBER_CMD, CRING_CMD, ALLOW_NC |ALLOW_RING}
@@ -1214,7 +1215,7 @@ VAR cmdnames cmds[] =
   { "primefactors",0, PFAC_CMD ,          CMD_12},
   { "print",       0, PRINT_CMD ,         CMD_12},
   { "prune",       0, PRUNE_CMD ,         CMD_1},
-  { "prune_map",   0, PRUNE_MAP_CMD ,     CMD_2},
+  { "prune_map",   0, PRUNE_MAP_CMD ,     CMD_23},
   { "proc",        0, PROC_CMD ,          PROC_CMD},
   { "qhweight",    0, QHWEIGHT_CMD ,      CMD_1},
   { "qrds",        0, QRDS_CMD ,          CMD_M},

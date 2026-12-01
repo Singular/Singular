@@ -732,6 +732,7 @@
 // operation: smatrix (smatrix, int, int)  ->  smatrix
 // operation: newstruct (string, string, string)  ->  nothing
 // operation: preimage (ring, any_type, any_type)  ->  ideal requires currRing
+// operation: prune_map (matrix, matrix, identifier)  ->  matrix
 // operation: random (int, int, int)  ->  intmat
 // operation: reduce (poly, ideal, int)  ->  poly
 // operation: reduce (vector, ideal, int)  ->  vector
@@ -1598,7 +1599,7 @@ void iiInitCmdName()
   iiArithAddCmd("printlevel",          0, 541, SYSVAR, 171);
   iiArithAddCmd("proc",                0, 272, 272, 172);
   iiArithAddCmd("prune",               0, 481, CMD_1, 173);
-  iiArithAddCmd("prune_map",           0, 482, CMD_2, 174);
+  iiArithAddCmd("prune_map",           0, 482, CMD_23, 174);
   iiArithAddCmd("qhweight",            0, 483, CMD_1, 175);
   iiArithAddCmd("qrds",                0, 485, CMD_M, 176);
   iiArithAddCmd("qring",               0, 484, ROOT_DECL, 177);

@@ -164,6 +164,11 @@ ideal idMinEmbedding(ideal arg,BOOLEAN inPlace=FALSE, intvec **w=NULL);
 ideal idMinEmbedding_v(ideal arg,BOOLEAN inPlace=FALSE, intvec **w=NULL, int*red_comp=NULL);
 ideal idMinEmbedding_with_map(ideal arg,intvec **w, ideal &trans);
 ideal idMinEmbedding_with_map_v(ideal arg,intvec **w, ideal &trans, int*red_comp);
+// Prune a presentation of (im(generators)+im(relations))/im(relations).
+// generator_map maps the pruned generator coordinates back to generators.
+ideal idPruneSubquotient(ideal generators, ideal relations,
+                         matrix &generator_map,
+                         tHomog hom=testHomog, intvec **w=NULL);
 
 ideal   idHead(ideal h);
 
