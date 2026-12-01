@@ -1837,10 +1837,11 @@ static BOOLEAN jjCONTRACT(leftv res, leftv u, leftv v)
 static BOOLEAN jjDEG_M_IV(leftv res, leftv u, leftv v)
 {
   int *iv=iv2array((intvec *)v->Data(),currRing);
-  ideal I=(ideal)u->Data();
+  matrix M=(matrix)u->Data();
   int d=-1;
-  int i;
-  for(i=IDELEMS(I);i>=0;i--) d=si_max(d,(int)p_DegW(I->m[i],iv,currRing));
+  const long entries=(long)MATROWS(M)*MATCOLS(M);
+  for(long i=entries-1;i>=0;i--)
+    if (M->m[i]!=NULL) d=si_max(d,(int)p_DegW(M->m[i],iv,currRing));
   omFreeSize( (ADDRESS)iv, (rVar(currRing)+1)*sizeof(int) );
   res->data = (char *)((long)d);
   return FALSE;
@@ -3111,6 +3112,73 @@ static BOOLEAN jjPRUNE_MAP(leftv res, leftv v, leftv ma)
   IDIDEAL(h)=mat;
   return FALSE;
 }
+static BOOLEAN jjPRUNE_SUBQUOTIENT(leftv res, leftv generators,
+                                    leftv relations, leftv ma)
+{
+  if ((ma->rtyp!=IDHDL)||(ma->e!=NULL)||(ma->Typ()!=MATRIX_CMD))
+  {
+    WerrorS("expected prune_map(`matrix`,`matrix`,`matrix`)");
+    return TRUE;
+  }
+
+  matrix generator_matrix=(matrix)generators->Data();
+  matrix relation_matrix=(matrix)relations->Data();
+  if (MATROWS(generator_matrix)!=MATROWS(relation_matrix))
+  {
+    Werror("subquotient matrices must have the same number of rows (%d != %d)",
+           MATROWS(generator_matrix),MATROWS(relation_matrix));
+    return TRUE;
+  }
+
+  ideal generator_module=
+    id_Matrix2Module(mp_Copy(generator_matrix,currRing),currRing);
+  ideal relation_module=
+    id_Matrix2Module(mp_Copy(relation_matrix,currRing),currRing);
+
+  intvec *w_generators=(intvec *)atGet(generators,"isHomog",INTVEC_CMD);
+  intvec *w_relations=(intvec *)atGet(relations,"isHomog",INTVEC_CMD);
+  if (w_generators!=NULL) w_generators=ivCopy(w_generators);
+  if (w_relations!=NULL) w_relations=ivCopy(w_relations);
+  if ((w_generators!=NULL)&&(w_relations==NULL))
+    w_relations=ivCopy(w_generators);
+  if ((w_relations!=NULL)&&(w_generators==NULL))
+    w_generators=ivCopy(w_relations);
+
+  tHomog hom=testHomog;
+  if (w_generators!=NULL)
+  {
+    if ((*w_generators).compare(w_relations)!=0)
+    {
+      WarnS("incompatible weights");
+      delete w_generators;
+      w_generators=NULL;
+    }
+    else if ((!idTestHomModule(generator_module,currRing->qideal,w_relations))
+          || (!idTestHomModule(relation_module,currRing->qideal,w_relations)))
+    {
+      WarnS("wrong weights");
+      delete w_generators;
+      w_generators=NULL;
+    }
+    else
+      hom=isHomog;
+  }
+
+  matrix generator_map=NULL;
+  ideal presentation=idPruneSubquotient(generator_module,relation_module,
+                                         generator_map,hom,&w_generators);
+  idDelete(&generator_module);
+  idDelete(&relation_module);
+  delete w_relations;
+
+  idhdl h=(idhdl)ma->data;
+  mp_Delete(&IDMATRIX(h),currRing);
+  IDMATRIX(h)=generator_map;
+  res->data=(char *)id_Module2Matrix(presentation,currRing);
+  if (w_generators!=NULL)
+    atSet(res,omStrDup("isHomog"),w_generators,INTVEC_CMD);
+  return FALSE;
+}
 static BOOLEAN jjQUOT(leftv res, leftv u, leftv v)
 {
   res->data = (char *)idQuot((ideal)u->Data(),(ideal)v->Data(),
@@ -3971,6 +4039,13 @@ static BOOLEAN jjTENSOR(leftv res, leftv u, leftv v)
   res->data = (char *)sm_Tensor(A,B,currRing);
   return FALSE;
 }
+static BOOLEAN jjFASTTENSOR(leftv res, leftv u, leftv v)
+{
+  ideal A=(ideal)u->Data();
+  ideal B=(ideal)v->Data();
+  res->data = (char *)sm_FastTensorMod(A,B,currRing);
+  return FALSE;
+}
 static BOOLEAN jjTENSOR_Ma(leftv res, leftv u, leftv v)
 {
   sleftv tmp_u,tmp_v,tmp_res;
@@ -4351,12 +4426,12 @@ static BOOLEAN jjDEG(leftv res, leftv v)
 }
 static BOOLEAN jjDEG_M(leftv res, leftv u)
 {
-  ideal I=(ideal)u->Data();
+  matrix M=(matrix)u->Data();
   int d=-1;
   int dummy;
-  int i;
-  for(i=IDELEMS(I)-1;i>=0;i--)
-    if (I->m[i]!=NULL) d=si_max(d,(int)currRing->pLDeg(I->m[i],&dummy,currRing));
+  const long entries=(long)MATROWS(M)*MATCOLS(M);
+  for(long i=entries-1;i>=0;i--)
+    if (M->m[i]!=NULL) d=si_max(d,(int)currRing->pLDeg(M->m[i],&dummy,currRing));
   res->data = (char *)(long)d;
   return FALSE;
 }

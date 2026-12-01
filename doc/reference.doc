@@ -6761,7 +6761,9 @@ returns the module minimally embedded in a free module such that the
 corresponding factor modules are isomorphic.
 @item @strong{Note:}
 If for the input module the attribute @code{"isHomog"} is
-set, @code{prune} also sets the attribute @code{"isHomog"}.@*
+set, @code{prune_map} also sets the attribute @code{"isHomog"}. In the
+three-argument form, compatible @code{"isHomog"} attributes on the input
+matrices are carried to the returned presentation.@*
 For non-global orderings, only reduction steps with constant units are
 performed. Hence, the returned module does not need to be minimal.
 @item @strong{Note:} The coefficiensts must be a field.
@@ -6786,12 +6788,21 @@ See
 @table @code
 @item @strong{Syntax:}
 @code{prune_map(} module_expression @code{,} smatrix_name @code{)}
+@*
+@code{prune_map(} matrix_expression @code{,} matrix_expression @code{,}
+matrix_name @code{)}
 @item @strong{Type:}
-module
+module, respectively matrix
 @item @strong{Purpose:}
 returns the module minimally embedded in a free module such that the
 corresponding factor modules are isomorphic together with the map
-(as matrix)
+(as matrix).@*
+In the three-argument form, the first two matrices @code{G} and @code{R}
+represent the subquotient @code{(im(G)+im(R))/im(R)}. The returned matrix is
+a pruned presentation of this module. The third argument is set to a matrix
+@code{C} whose columns give the pruned generators in the original generator
+coordinates; in particular, @code{G*C} gives their images in the common
+ambient free module.
 @item @strong{Note:}
 If for the input module the attribute @code{"isHomog"} is
 set, @code{prune} also sets the attribute @code{"isHomog"}.@*
@@ -6807,6 +6818,13 @@ performed. Hence, the returned module does not need to be minimal.
   print(prune_map(m,M)); // pruned module
   print(m*M); // apply map
   print(M); // map
+
+  matrix G[3][3]=1,0,0,0,1,0,0,0,1;
+  matrix R[3][2]=1,0,x,y,0,z;
+  matrix C;
+  matrix P=prune_map(G,R,C);
+  print(P);   // pruned presentation
+  print(G*C); // corresponding subquotient generators
 @c example
 @end smallexample
 @end table

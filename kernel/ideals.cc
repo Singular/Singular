@@ -2887,6 +2887,53 @@ ideal idMinEmbedding_v(ideal arg,BOOLEAN inPlace, intvec **w, int* g)
   return res;
 }
 
+static ideal idMinEmbeddingWithGeneratorMap(ideal arg, intvec **w,
+                                             matrix &generator_map)
+{
+  const int old_rank=arg->rank;
+  if (idIs0(arg))
+  {
+    generator_map=mpNew(old_rank,old_rank);
+    for (int i=1;i<=old_rank;i++) MATELEM(generator_map,i,i)=pOne();
+    return idCopy(arg);
+  }
+
+  int *red_comp=(int*)omAlloc((old_rank+1)*sizeof(int));
+  int del=0;
+  ideal res=idMinEmbedding1(arg,FALSE,w,red_comp,del);
+  const int new_rank=old_rank-del;
+  generator_map=mpNew(old_rank,new_rank);
+
+  // Components retain their original indices until the final compaction.
+  // A deleted component shares its reduced index with the next surviving
+  // component, so scanning backwards selects that survivor.
+  for (int j=1;j<=new_rank;j++)
+  {
+    for (int i=old_rank;i>=1;i--)
+    {
+      if (red_comp[i]==j)
+      {
+        MATELEM(generator_map,i,j)=pOne();
+        break;
+      }
+    }
+  }
+
+  idDeleteComps(res,red_comp,del);
+  omFree(red_comp);
+  return res;
+}
+
+ideal idPruneSubquotient(ideal generators, ideal relations,
+                         matrix &generator_map, tHomog hom, intvec **w)
+{
+  if (generator_map!=NULL) mp_Delete(&generator_map,currRing);
+  ideal presentation=idModulo(generators,relations,hom,w);
+  ideal result=idMinEmbeddingWithGeneratorMap(presentation,w,generator_map);
+  idDelete(&presentation);
+  return result;
+}
+
 ideal idMinEmbedding_with_map(ideal arg,intvec **w, ideal &trans)
 {
   int *red_comp=(int*)omAlloc((arg->rank+1)*sizeof(int));

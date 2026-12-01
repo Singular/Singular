@@ -788,6 +788,7 @@ const struct sValCmd2 dArith2[]=
 ,{D(jjSTD_HILB),  STD_CMD,        MODUL_CMD,      MODUL_CMD,  BIGINTVEC_CMD, ALLOW_PLURAL |NO_RING}
 ,{D(jjSYZ_2),     SYZYGY_CMD,     MODUL_CMD,      IDEAL_CMD,  STRING_CMD, ALLOW_PLURAL |ALLOW_RING}
 ,{D(jjSYZ_2),     SYZYGY_CMD,     MODUL_CMD,      MODUL_CMD,  STRING_CMD, ALLOW_PLURAL |ALLOW_RING}
+,{D(jjFASTTENSOR),FASTTENSOR_CMD, MODUL_CMD,      MODUL_CMD,  MODUL_CMD, ALLOW_PLURAL |ALLOW_RING|NO_CONVERSION}
 ,{D(jjTENSOR_Ma), TENSOR_CMD,     MATRIX_CMD,     MATRIX_CMD, MATRIX_CMD, ALLOW_PLURAL |ALLOW_RING}
 ,{D(jjTENSOR),    TENSOR_CMD,     MODUL_CMD,      MODUL_CMD,  MODUL_CMD, ALLOW_PLURAL |ALLOW_RING|NO_CONVERSION}
 ,{D(jjTENSOR),    TENSOR_CMD,     SMATRIX_CMD,    SMATRIX_CMD,SMATRIX_CMD, ALLOW_PLURAL |ALLOW_RING|NO_CONVERSION}
@@ -891,6 +892,7 @@ const struct sValCmd3 dArith3[]=
 #endif
 ,{D(jjNEWSTRUCT3),     NEWSTRUCT_CMD, NONE,     STRING_CMD, STRING_CMD, STRING_CMD, ALLOW_NC |ALLOW_RING}
 ,{D(jjPREIMAGE),       PREIMAGE_CMD, IDEAL_CMD, RING_CMD,  ANY_TYPE,   ANY_TYPE, ALLOW_PLURAL |ALLOW_RING}
+,{D(jjPRUNE_SUBQUOTIENT),PRUNE_MAP_CMD,MATRIX_CMD,MATRIX_CMD,MATRIX_CMD,IDHDL, ALLOW_PLURAL |ALLOW_RING}
 ,{D(jjRANDOM_Im),      RANDOM_CMD, INTMAT_CMD, INT_CMD,    INT_CMD,    INT_CMD, ALLOW_NC |ALLOW_RING}
 #ifdef SINGULAR_4_2
 ,{D(jjRANDOM_CF),      RANDOM_CMD, CNUMBER_CMD, CNUMBER_CMD, CNUMBER_CMD, CRING_CMD, ALLOW_NC |ALLOW_RING}
@@ -1092,6 +1094,7 @@ VAR cmdnames cmds[] =
   { "facstd",      0, FACSTD_CMD ,        CMD_12},
   { "factmodd",    0, FMD_CMD ,           CMD_M},
   { "factorize",   0, FAC_CMD ,           CMD_12},
+  { "fasttensor",  0, FASTTENSOR_CMD ,    CMD_2},
   { "farey",       0, FAREY_CMD ,         CMD_2},
   { "fetch",       0, FETCH_CMD ,         CMD_M},
   { "fglm",        0, FGLM_CMD ,          CMD_2},
@@ -1212,7 +1215,7 @@ VAR cmdnames cmds[] =
   { "primefactors",0, PFAC_CMD ,          CMD_12},
   { "print",       0, PRINT_CMD ,         CMD_12},
   { "prune",       0, PRUNE_CMD ,         CMD_1},
-  { "prune_map",   0, PRUNE_MAP_CMD ,     CMD_2},
+  { "prune_map",   0, PRUNE_MAP_CMD ,     CMD_23},
   { "proc",        0, PROC_CMD ,          PROC_CMD},
   { "qhweight",    0, QHWEIGHT_CMD ,      CMD_1},
   { "qrds",        0, QRDS_CMD ,          CMD_M},
