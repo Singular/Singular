@@ -33,7 +33,7 @@ public:
   Scalar operator-(const Scalar& n) const { return Scalar(n_Sub(value,n.value,field),field,Adopt()); }
   Scalar operator*(const Scalar& n) const { return Scalar(n_Mult(value,n.value,field),field,Adopt()); }
   Scalar operator/(const Scalar& n) const {
-    if(n.isZero()) throw std::runtime_error("zero pivot in monres");
+    if(n.isZero()) throw std::runtime_error("zero pivot in monomial resolution");
     return Scalar(n_Div(value,n.value,field),field,Adopt());
   }
 };
@@ -98,7 +98,7 @@ static bool divides(const Degree& divisor, const Degree& multiple)
 
 static void consume(size_t& count, size_t budget, const char* message)
 {
-  if (siCntrlc) throw std::runtime_error("monres interrupted");
+  if (siCntrlc) throw std::runtime_error("resolution computation interrupted");
   if (count >= budget) throw LyubeznikBudgetExceeded(message);
   ++count;
 }
@@ -389,7 +389,7 @@ void nativeSubtract(NativeColumn& target, const NativeColumn& pivot,
   while (left < target.size() || right < pivot.size())
   {
     if (((left + right) & 0x3fffU) == 0 && siCntrlc)
-      throw std::runtime_error("monres interrupted");
+      throw std::runtime_error("resolution computation interrupted");
     if (right == pivot.size()
         || (left < target.size() && target[left].row < pivot[right].row))
     {
@@ -475,7 +475,7 @@ std::vector<int> nativeCancelLayer(std::vector<NativeCell<Mask> >& rows,
   unsigned int visit = 0;
   while (!candidates.empty())
   {
-    if (siCntrlc) throw std::runtime_error("monres interrupted");
+    if (siCntrlc) throw std::runtime_error("resolution computation interrupted");
     const int pivotColumn = candidates.front();
     candidates.pop_front();
     queued[pivotColumn] = 0;
@@ -795,7 +795,7 @@ struct SparseBudget
 
   void grow(std::size_t count)
   {
-    if (siCntrlc) throw std::runtime_error("monres interrupted");
+    if (siCntrlc) throw std::runtime_error("resolution computation interrupted");
     if (count > limit - live)
       throw std::runtime_error("squarefree resolution coefficient fill-in exceeds budget");
     live += count;
@@ -896,7 +896,7 @@ std::vector<Support> supportLattice(const std::vector<Support>& generators,
   seen.insert(result[0]);
   for (std::size_t i = 0; i < generators.size(); ++i)
   {
-    if (siCntrlc) throw std::runtime_error("monres interrupted");
+    if (siCntrlc) throw std::runtime_error("resolution computation interrupted");
     const std::size_t oldSize = result.size();
     for (std::size_t j = 0; j < oldSize; ++j)
     {
@@ -985,7 +985,7 @@ static Complex supportResolution(const std::vector<Degree>& generators,
     std::vector<Support> nextSupports;
     for (std::size_t a = 0; a < lattice.size(); ++a)
     {
-      if (siCntrlc) throw std::runtime_error("monres interrupted");
+      if (siCntrlc) throw std::runtime_error("resolution computation interrupted");
       const Support& alpha = lattice[a];
       if (cardinality(alpha) < level) continue;
 
@@ -1165,7 +1165,7 @@ bool regularQuotientData(const std::vector<Degree>& generators,
   std::vector<Subset> sets(count);
   std::vector<std::map<int, int>> decomposition(count);
   for (size_t j = 1; j < count; ++j) {
-    if(siCntrlc) throw std::runtime_error("monres interrupted");
+    if(siCntrlc) throw std::runtime_error("resolution computation interrupted");
     const bool stable=equigeneratedLex &&
         stableExchanges(generators,j,squarefree,decomposition[j]);
     if (!stable) decomposition[j].clear(); // discard an incomplete exchange set
@@ -1260,6 +1260,7 @@ bool regularQuotientData(const std::vector<Degree>& generators,
 
 #include "Singular/libsingular.h"
 #include "Singular/blackbox.h"
+#include "Singular/lists.h"
 #include "Singular/mod_lib.h"
 #include "kernel/GBEngine/syz.h"
 #include "misc/options.h"
@@ -1789,7 +1790,7 @@ static void regularCells(const RegularFormula& f,size_t p,Emit emit) {
     bool more=true;
     while(more) {
       if((sinceInterruptCheck++&4095)==0 && siCntrlc)
-        throw std::runtime_error("monres interrupted");
+        throw std::runtime_error("resolution computation interrupted");
       emit(j,sigma,k);
       if(k==0) more=false;
       else {
@@ -1821,7 +1822,7 @@ static std::vector<Degree> readGenerators(ideal I,bool sf) {
   if(currRing==NULL || currRing->qideal!=NULL || rIsNCRing(currRing)
      || !rHasGlobalOrdering(currRing) || nCoeff_is_Ring(currRing->cf)
      || rField_is_numeric(currRing))
-    throw std::runtime_error("monres requires a commutative polynomial ring over an exact field with global ordering");
+    throw std::runtime_error("expected a commutative polynomial ring over an exact field with global ordering");
   struct Generator {
     std::pair<unsigned long long,unsigned long long> total;
     Degree exponents;
@@ -1830,7 +1831,7 @@ static std::vector<Degree> readGenerators(ideal I,bool sf) {
   for(int j=0;j<IDELEMS(I);++j) {
     poly p=I->m[j]; if(p==NULL) continue;
     if(pNext(p)!=NULL || p_GetComp(p,currRing)!=0)
-      throw std::runtime_error("monres requires a monomial ideal");
+      throw std::runtime_error("expected a monomial ideal");
     Degree d(currRing->N);
     for(int v=0;v<currRing->N;++v) {
       d[v]=p_GetExp(p,v+1,currRing);
@@ -1866,7 +1867,7 @@ static Box build(leftv args,bool sf) {
   if(args->next) {
     leftv v=args->next;
     if(v->Typ()!=INT_CMD || v->next || (long)v->Data()<=0)
-      throw std::runtime_error("monres budget must be a positive integer");
+      throw std::runtime_error("construction budget must be a positive integer");
     budget=(size_t)(long)v->Data();
   }
   auto gens=readGenerators((ideal)args->Data(),sf);
@@ -1895,15 +1896,15 @@ static Box build(leftv args,bool sf) {
 }
 static const PackedComplex& getBox(leftv a) {
   if(!a || a->Typ()!=boxType || a->Data()==NULL || !*(Box*)a->Data())
-    throw std::runtime_error("expected an initialized monres object");
+    throw std::runtime_error("expected an initialized monresbox");
   const PackedComplex& b=**(Box*)a->Data();
-  if(currRing!=b.owner) throw std::runtime_error("monres object belongs to a different basering");
+  if(currRing!=b.owner) throw std::runtime_error("monresbox belongs to a different basering");
   return b;
 }
-static size_t getLevel(const PackedComplex& b,leftv a,bool allowZero=false) {
+static size_t getLevel(leftv a,size_t last,bool allowZero=false) {
   if(!a || a->Typ()!=INT_CMD || (long)a->Data()<(allowZero?0:1)
-     || (size_t)(long)a->Data()>=b.layers.size())
-    throw std::runtime_error("homological degree outside the monres object");
+     || (size_t)(long)a->Data()>last)
+    throw std::runtime_error("homological degree outside the monresbox");
   return (size_t)(long)a->Data();
 }
 static void setSupportWord(poly result,size_t word,uint64_t bits,ring r) {
@@ -1972,47 +1973,51 @@ static poly entry(const PackedComplex& b,size_t p,size_t col,size_t k,bool vecto
 }
 static ideal expandLayer(const PackedComplex& b,size_t p,bool firstIdeal) {
   const PackedLayer& l=b.layers[p];
-  ideal out=idInit(std::max(size_t(1),l.rank),b.layers[p-1].rank);
+  auto cleanup=[&b](ideal layer) { id_Delete(&layer,b.owner); };
+  std::unique_ptr<sip_sideal,decltype(cleanup)> out(
+    idInit(std::max(size_t(1),l.rank),b.layers[p-1].rank),cleanup);
   if(b.regular) {
     size_t column=0;
-    try {
-      regularCells(*b.regular,p,[&](size_t j,const size_t* sigma,size_t sigmaSize) {
-        regularBoundaryKnown(*b.regular,p,j,sigma,sigmaSize,[&](const FormulaTerm& term) {
-          out->m[column]=p_Add_q(out->m[column],formulaEntry(b,term,!firstIdeal),b.owner);
-        });
-        ++column;
+    regularCells(*b.regular,p,[&](size_t j,const size_t* sigma,size_t sigmaSize) {
+      regularBoundaryKnown(*b.regular,p,j,sigma,sigmaSize,[&](const FormulaTerm& term) {
+        out->m[column]=p_Add_q(out->m[column],formulaEntry(b,term,!firstIdeal),b.owner);
       });
-    } catch(...) {
-      id_Delete(&out,b.owner);
-      throw;
+      ++column;
+    });
+    if(column!=l.rank) throw std::runtime_error("regular quotient formula rank mismatch");
+  } else {
+    for(size_t j=0;j<l.rank;++j) {
+      if((j&4095)==0 && siCntrlc) throw std::runtime_error("resolution computation interrupted");
+      for(size_t k=l.starts[j];k<l.starts[j+1];++k)
+        out->m[j]=p_Add_q(out->m[j],entry(b,p,j,k,!firstIdeal),b.owner);
     }
-    if(column!=l.rank) { id_Delete(&out,b.owner); throw std::runtime_error(
-      "regular quotient formula rank mismatch"); }
-    return out;
   }
-  for(size_t j=0;j<l.rank;++j)
-    for(size_t k=l.starts[j];k<l.starts[j+1];++k)
-      out->m[j]=p_Add_q(out->m[j],entry(b,p,j,k,!firstIdeal),b.owner);
-  return out;
+  return out.release();
+}
+static size_t displayedLength(const PackedComplex& b) {
+  return std::max(size_t(2),b.layers.size());
 }
 static syStrategy explicitResolution(const PackedComplex& b) {
   const size_t maps=b.layers.size()-1;
   if (maps >= SHRT_MAX) throw std::runtime_error("resolution exceeds Singular length representation");
   syStrategy result=(syStrategy)omAlloc0(sizeof(ssyStrategy));
-  result->length=std::max(size_t(1),maps)+1;
+  result->length=displayedLength(b);
   result->list_length=result->length;
   result->minres=(resolvente)omAlloc0((result->length+1)*sizeof(ideal));
   try {
     if(maps==0) result->minres[0]=idInit(1,1);
-    else for(size_t p=1;p<=maps;++p) result->minres[p-1]=expandLayer(b,p,p==1);
-    result->minres[result->length-1]=idInit(1,maps?b.layers.back().rank:1);
+    else for(size_t p=1;p<=maps;++p) {
+      if(siCntrlc) throw std::runtime_error("resolution computation interrupted");
+      result->minres[p-1]=expandLayer(b,p,p==1);
+    }
+    result->minres[result->length-1]=idInit(1,b.layers.back().rank);
   } catch(...) {
     syKillComputation(result,b.owner);
     throw;
   }
   return result;
 }
-static BOOLEAN report(const std::exception& e) { Werror("monres: %s",e.what()); return TRUE; }
+static BOOLEAN report(const std::exception& e) { Werror("%s",e.what()); return TRUE; }
 static BOOLEAN compute(leftv res,leftv args,bool sf,bool boxed) {
   try {
     Box b=build(args,sf);
@@ -2025,21 +2030,187 @@ static BOOLEAN generalExplicit(leftv r,leftv a) { return compute(r,a,false,false
 static BOOLEAN squarefreeExplicit(leftv r,leftv a) { return compute(r,a,true,false); }
 static BOOLEAN generalBox(leftv r,leftv a) { return compute(r,a,false,true); }
 static BOOLEAN squarefreeBox(leftv r,leftv a) { return compute(r,a,true,true); }
-static BOOLEAN boxExplicit(leftv res,leftv a) {
-  try { const auto& b=getBox(a); if(a->next) throw std::runtime_error("expected one monres object");
-    res->data=explicitResolution(b); res->rtyp=RESOLUTION_CMD; return FALSE;
-  } catch(const std::exception& e) { return report(e); }
+// syStrategy already stores sparse polynomial columns. Its first map is an
+// ideal, whereas an smatrix represents each column as a module vector.
+struct SparseResolution {
+  syStrategy strategy;
+  ring owner;
+  explicit SparseResolution(const PackedComplex& b)
+    : strategy(explicitResolution(b)), owner(rIncRefCnt(b.owner)) {}
+  ~SparseResolution() { syKillComputation(strategy,owner); rKill(owner); }
+  SparseResolution(const SparseResolution&)=delete;
+  SparseResolution& operator=(const SparseResolution&)=delete;
+
+  int size() const { return sySize(strategy); }
+
+  ideal copyMap(int p) const {
+    // liMakeResolv presents the syzygies of a zero generating set as a free module.
+    if(p>1 && idIs0(strategy->minres[p-2]))
+      return id_FreeModule(IDELEMS(strategy->minres[p-2]),owner);
+    ideal m=id_Copy(strategy->minres[p-1],owner);
+    if(p==1)
+      for(int j=0;j<IDELEMS(m);++j) p_SetCompP(m->m[j],1,owner);
+    return m;
+  }
+  void nativeResolution(leftv out) const {
+    out->data=syCopy(strategy);
+    out->rtyp=RESOLUTION_CMD;
+  }
+};
+using SparseHandle=std::shared_ptr<const SparseResolution>;
+static int sparseType=0;
+
+static BOOLEAN boxOp1(int op,leftv res,leftv a) {
+  if(op!=sparseType && op!=RESOLUTION_CMD) {
+    const BOOLEAN failed=blackboxDefaultOp1(op,res,a);
+    if(!failed) a->CleanUp();
+    return failed;
+  }
+  try {
+    const PackedComplex& b=getBox(a);
+    if(a->next) throw std::runtime_error("expected one monresbox");
+    if(op==sparseType) res->data=new SparseHandle(std::make_shared<SparseResolution>(b));
+    else res->data=explicitResolution(b);
+    res->rtyp=op;
+    a->CleanUp();
+    return FALSE;
+  } catch(const std::exception& e) { a->CleanUp(); return report(e); }
+}
+
+static BOOLEAN convertResolution(leftv res,leftv args,int target,const char* command) {
+  if(!args || args->next) {
+    Werror("%s expects one argument",command);
+    return TRUE;
+  }
+  const int type=args->Typ();
+  blackbox* source=getBlackboxStuff(type);
+  if(source && source->blackbox_Op1!=blackboxDefaultOp1) {
+    // Unary callbacks may consume their operand; C procedures borrow theirs.
+    sleftv operand;
+    operand.Copy(args);
+    const BOOLEAN failed=errorreported || source->blackbox_Op1(target,res,&operand);
+    operand.CleanUp();
+    if(!failed && !errorreported && res->Typ()==target) return FALSE;
+    res->CleanUp();
+    if(errorreported) return TRUE;
+  }
+  Werror("%s does not support type %s",command,Tok2Cmdname(type));
+  return TRUE;
+}
+static BOOLEAN sparseResolution(leftv r,leftv a) { return convertResolution(r,a,sparseType,"sparseResolution"); }
+static BOOLEAN denseResolution(leftv r,leftv a) { return convertResolution(r,a,RESOLUTION_CMD,"denseResolution"); }
+
+static void* sparseInit(blackbox*) { return new SparseHandle(); }
+static void sparseDestroy(blackbox*,void* d) { delete static_cast<SparseHandle*>(d); }
+static void* sparseCopy(blackbox*,void* d) {
+  return d ? new SparseHandle(*static_cast<SparseHandle*>(d)) : new SparseHandle();
+}
+static BOOLEAN sparseAssign(leftv target,leftv source) {
+  if(source->Typ()!=sparseType) {
+    WerrorS("expected a sparseresolution");
+    return TRUE;
+  }
+  void* replacement=sparseCopy(NULL,source->Data());
+  sparseDestroy(NULL,target->Data());
+  if(target->rtyp==IDHDL) IDDATA((idhdl)target->data)=static_cast<char*>(replacement);
+  else target->data=replacement;
+  source->CleanUp();
+  return FALSE;
+}
+static char* sparseString(blackbox*,void* d) {
+  const SparseHandle* h=static_cast<const SparseHandle*>(d);
+  if(!h || !*h) return omStrDup("uninitialized sparseresolution");
+  std::ostringstream s;
+  s<<"sparseresolution of size "<<(*h)->size();
+  return omStrDup(s.str().c_str());
+}
+
+static const SparseResolution& sparseValue(leftv arg,bool needsRing) {
+  const SparseHandle* h=static_cast<const SparseHandle*>(arg->Data());
+  if(!h || !*h) throw std::runtime_error("expected an initialized sparseresolution");
+  if(needsRing && (*h)->owner!=currRing)
+    throw std::runtime_error("sparseresolution belongs to a different basering");
+  return **h;
+}
+static BOOLEAN sparseOp1(int op,leftv res,leftv arg) {
+  if(op!=COUNT_CMD && op!=RESOLUTION_CMD && op!=BETTI_CMD) {
+    const BOOLEAN failed=blackboxDefaultOp1(op,res,arg);
+    if(!failed) arg->CleanUp();
+    return failed;
+  }
+  try {
+    const SparseResolution& d=sparseValue(arg,op!=COUNT_CMD);
+    if(op==COUNT_CMD) {
+      res->data=(void*)(long)d.size();
+      res->rtyp=INT_CMD;
+    } else if(op==RESOLUTION_CMD) {
+      d.nativeResolution(res);
+    } else {
+      sleftv native;
+      native.Init();
+      d.nativeResolution(&native);
+      arg->CleanUp();
+      return iiExprArith1(res,&native,BETTI_CMD);
+    }
+    arg->CleanUp();
+    return FALSE;
+  } catch(const std::exception& e) { arg->CleanUp(); return report(e); }
+}
+static BOOLEAN sparseOp2(int op,leftv res,leftv arg,leftv index) {
+  if((op!='[' && op!=BETTI_CMD) || arg->Typ()!=sparseType)
+    return blackboxDefaultOp2(op,res,arg,index);
+  try {
+    const SparseResolution& d=sparseValue(arg,true);
+    if(op==BETTI_CMD) {
+      sleftv native;
+      native.Init();
+      d.nativeResolution(&native);
+      arg->CleanUp();
+      return iiExprArith2(res,&native,BETTI_CMD,index);
+    }
+    if(index->Typ()!=INT_CMD) throw std::runtime_error("expected an integer differential index");
+    const long p=(long)index->Data();
+    if(p<1 || p>d.size()) throw std::runtime_error("sparse differential index out of range");
+    res->data=d.copyMap(static_cast<int>(p));
+    res->rtyp=SMATRIX_CMD;
+    arg->CleanUp();
+    index->CleanUp();
+    return FALSE;
+  } catch(const std::exception& e) { arg->CleanUp(); index->CleanUp(); return report(e); }
+}
+static BOOLEAN sparseOpM(int op,leftv res,leftv arg) {
+  if(op!=LIST_CMD || arg->next!=NULL) {
+    const BOOLEAN failed=blackboxDefaultOpM(op,res,arg);
+    if(!failed && op==STRING_CMD) arg->CleanUp();
+    return failed;
+  }
+  try {
+    const SparseResolution& d=sparseValue(arg,true);
+    auto cleanup=[&d](lists l) { l->Clean(d.owner); };
+    std::unique_ptr<slists,decltype(cleanup)> maps((lists)omAllocBin(slists_bin),cleanup);
+    const int count=d.size();
+    maps->Init(count);
+    for(int p=1;p<=count;++p) {
+      if(siCntrlc) throw std::runtime_error("resolution computation interrupted");
+      maps->m[p-1].data=d.copyMap(p);
+      maps->m[p-1].rtyp=SMATRIX_CMD;
+    }
+    res->data=maps.release();
+    res->rtyp=LIST_CMD;
+    arg->CleanUp();
+    return FALSE;
+  } catch(const std::exception& e) { arg->CleanUp(); return report(e); }
 }
 static BOOLEAN boxRanks(leftv res,leftv a) {
-  try { const auto& b=getBox(a); if(a->next) throw std::runtime_error("expected one monres object");
+  try { const auto& b=getBox(a); if(a->next) throw std::runtime_error("expected one monresbox");
     intvec* ranks=new intvec(b.layers.size());
     for(size_t p=0;p<b.layers.size();++p) (*ranks)[p]=b.layers[p].rank;
     res->data=ranks; res->rtyp=INTVEC_CMD; return FALSE;
   } catch(const std::exception& e) { return report(e); }
 }
 static BOOLEAN boxDegrees(leftv res,leftv a) {
-  try { const auto& b=getBox(a); const size_t p=getLevel(b,a->next,true);
-    if(a->next->next) throw std::runtime_error("expected monres object and homological degree");
+  try { const auto& b=getBox(a); const size_t p=getLevel(a->next,b.layers.size()-1,true);
+    if(a->next->next) throw std::runtime_error("expected a monresbox and a homological degree");
     if (b.owner->N!=0 && b.layers[p].rank > static_cast<size_t>(INT_MAX / b.owner->N))
       throw std::runtime_error("degree matrix dimensions exceed intmat capacity");
     intvec* d=new intvec(b.owner->N,b.layers[p].rank,0);
@@ -2081,19 +2252,34 @@ static BOOLEAN boxDegrees(leftv res,leftv a) {
     res->data=d; res->rtyp=INTMAT_CMD; return FALSE;
   } catch(const std::exception& e) { return report(e); }
 }
-static BOOLEAN boxMatrix(leftv res,leftv a) {
-  try { const auto& b=getBox(a); const size_t p=getLevel(b,a->next);
-    if(a->next->next) throw std::runtime_error("expected monres object and homological degree");
-    if(b.layers[p-1].rank && b.layers[p].rank > static_cast<size_t>(INT_MAX) / b.layers[p-1].rank)
-      throw std::runtime_error("explicit differential dimensions exceed matrix capacity; use monresApply");
-    res->data=id_Module2Matrix(expandLayer(b,p,false),b.owner); res->rtyp=MATRIX_CMD; return FALSE;
+static BOOLEAN boxDifferential(leftv res,leftv a,bool sparse) {
+  try {
+    const auto& b=getBox(a);
+    const size_t p=getLevel(a->next,displayedLength(b));
+    if(a->next->next) throw std::runtime_error("expected a monresbox and a homological degree");
+    ideal layer;
+    if(p<b.layers.size()) {
+      if(!sparse && b.layers[p-1].rank && b.layers[p].rank>static_cast<size_t>(INT_MAX)/b.layers[p-1].rank)
+        throw std::runtime_error("differential exceeds matrix capacity; use monresSparseMatrix or monresApply");
+      layer=expandLayer(b,p,false);
+    } else if(b.layers.size()==1 && p==2) {
+      // Singular displays the syzygy of the zero generator as a free module.
+      layer=id_FreeModule(1,b.owner);
+    } else {
+      layer=idInit(1,b.layers.back().rank);
+    }
+    if(sparse) { res->data=layer; res->rtyp=SMATRIX_CMD; }
+    else { res->data=id_Module2Matrix(layer,b.owner); res->rtyp=MATRIX_CMD; }
+    return FALSE;
   } catch(const std::exception& e) { return report(e); }
 }
+static BOOLEAN boxMatrix(leftv r,leftv a) { return boxDifferential(r,a,false); }
+static BOOLEAN boxSparseMatrix(leftv r,leftv a) { return boxDifferential(r,a,true); }
 static BOOLEAN boxApply(leftv res,leftv a) {
-  try { const auto& b=getBox(a); const size_t p=getLevel(b,a->next);
+  try { const auto& b=getBox(a); const size_t p=getLevel(a->next,b.layers.size()-1);
     leftv v=a->next->next;
     if(!v || v->Typ()!=VECTOR_CMD || v->next)
-      throw std::runtime_error("expected monres object, homological degree, and vector");
+      throw std::runtime_error("expected a monresbox, a homological degree, and a vector");
     const PackedLayer& l=b.layers[p]; poly input=(poly)v->Data();
     for(poly t=input;t;t=pNext(t))
       if(p_GetComp(t,b.owner)<1 || p_GetComp(t,b.owner)>l.rank)
@@ -2128,17 +2314,18 @@ static void boxDestroy(blackbox*,void* d) { delete (Box*)d; }
 static void* boxInit(blackbox*) { return new Box(); }
 static void* boxCopy(blackbox*,void* d) { return d?new Box(*(Box*)d):new Box(); }
 static char* boxString(blackbox*,void* d) {
-  if(!d || !*(Box*)d) return omStrDup("uninitialized monres");
+  if(!d || !*(Box*)d) return omStrDup("uninitialized monresbox");
   const auto& b=**(Box*)d; std::ostringstream s;
-  s<<"monres ("<<b.method<<"), ranks:";
+  s<<"monresbox ("<<b.method<<"), ranks:";
   for(const auto& l:b.layers) s<<" "<<l.rank;
   s<<", "<<b.entries()<<" nonzero entries, "<<b.payloadBytes()<<" packed bytes";
   return omStrDup(s.str().c_str());
 }
 static BOOLEAN boxAssign(leftv l,leftv r) {
-  if(r->Typ()!=boxType) { WerrorS("monres assignment requires a monres object"); return TRUE; }
+  if(r->Typ()!=boxType) { WerrorS("expected a monresbox"); return TRUE; }
   Box* copy=(Box*)boxCopy(NULL,r->Data()); delete (Box*)l->Data();
   if(l->rtyp==IDHDL) IDDATA((idhdl)l->data)=(char*)copy; else l->data=copy;
+  r->CleanUp();
   return FALSE;
 }
 } // anonymous namespace
@@ -2151,15 +2338,28 @@ void iiInitMonres() {
   bb->blackbox_destroy=boxDestroy; bb->blackbox_Init=boxInit;
   bb->blackbox_Copy=boxCopy; bb->blackbox_Assign=boxAssign;
   bb->blackbox_String=boxString;
-  boxType=setBlackboxStuff(bb,"monres");
+  bb->blackbox_Op1=boxOp1;
+  boxType=setBlackboxStuff(bb,"monresbox");
+  blackbox* sparse=(blackbox*)omAlloc0(sizeof(blackbox));
+  sparse->blackbox_Init=sparseInit;
+  sparse->blackbox_destroy=sparseDestroy;
+  sparse->blackbox_Copy=sparseCopy;
+  sparse->blackbox_Assign=sparseAssign;
+  sparse->blackbox_String=sparseString;
+  sparse->blackbox_Op1=sparseOp1;
+  sparse->blackbox_Op2=sparseOp2;
+  sparse->blackbox_OpM=sparseOpM;
+  sparseType=setBlackboxStuff(sparse,"sparseresolution");
   iiAddCproc("kernel","monomialResolution",FALSE,generalExplicit);
   iiAddCproc("kernel","squarefreeResolution",FALSE,squarefreeExplicit);
   iiAddCproc("kernel","monomialResolutionBox",FALSE,generalBox);
   iiAddCproc("kernel","squarefreeResolutionBox",FALSE,squarefreeBox);
-  iiAddCproc("kernel","monresExplicit",FALSE,boxExplicit);
+  iiAddCproc("kernel","sparseResolution",FALSE,sparseResolution);
+  iiAddCproc("kernel","denseResolution",FALSE,denseResolution);
   iiAddCproc("kernel","monresRanks",FALSE,boxRanks);
   iiAddCproc("kernel","monresDegrees",FALSE,boxDegrees);
   iiAddCproc("kernel","monresMatrix",FALSE,boxMatrix);
+  iiAddCproc("kernel","monresSparseMatrix",FALSE,boxSparseMatrix);
   iiAddCproc("kernel","monresApply",FALSE,boxApply);
 }
 

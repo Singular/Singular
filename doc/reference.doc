@@ -75,6 +75,7 @@ and @code{LIB} no brackets are allowed.
 * degree::
 * delete::
 * denominator::
+* denseResolution::
 * det::
 * diff::
 * dim::
@@ -204,6 +205,7 @@ and @code{LIB} no brackets are allowed.
 * size::
 * slimgb::
 * sortvec::
+* sparseResolution::
 * sqrfree::
 * sprintf::
 * sres::
@@ -1458,7 +1460,7 @@ See
 @ref{insert}.
 @c ref
 @c ---------------------------------------
-@node denominator, det, delete, Functions
+@node denominator, denseResolution, delete, Functions
 @subsection denominator
 @cindex denominator
 
@@ -1485,7 +1487,40 @@ See
 @ref{numerator}.
 @c ref
 @c ---------------------------------------
-@node det, diff, denominator, Functions
+@node denseResolution, det, denominator, Functions
+@subsection denseResolution
+@cindex denseResolution
+@table @code
+@item @strong{Syntax:}
+@code{denseResolution (} monresbox_expression @code{)}
+@*@code{denseResolution (} sparseresolution_expression @code{)}
+@item @strong{Type:}
+resolution
+@item @strong{Purpose:}
+returns a Singular resolution with the differentials of the given object.
+A @code{monresbox} is expanded. A @code{sparseresolution} shares its stored
+differentials with the result.
+Use @code{monresMatrix(B,i)} to expand just the @code{i}-th differential
+of a box @code{B} as a dense @code{matrix}.
+@item @strong{Example:}
+@smallexample
+@c example
+  ring r=0,(x,y),dp;
+  monresbox B=monomialResolutionBox(ideal(x2,y));
+  matrix d2=monresMatrix(B,2);
+  print(d2);
+  // resolution R=denseResolution(B);  // all differentials
+@c example
+@end smallexample
+@end table
+@c ref
+See
+@ref{monomialResolution};
+@ref{sparseResolution};
+@ref{resolution}.
+@c ref
+@c ---------------------------------------
+@node det, diff, denseResolution, Functions
 @subsection det
 @cindex det
 
@@ -5331,11 +5366,11 @@ See
 @cindex squarefreeResolution
 @cindex monomialResolutionBox
 @cindex squarefreeResolutionBox
-@cindex monres
-@cindex monresExplicit
+@cindex monresbox
 @cindex monresRanks
 @cindex monresDegrees
 @cindex monresMatrix
+@cindex monresSparseMatrix
 @cindex monresApply
 
 @table @code
@@ -5344,15 +5379,15 @@ See
 @*@code{squarefreeResolution (} ideal_expression [@code{,} int_expression] @code{)}
 @*@code{monomialResolutionBox (} ideal_expression [@code{,} int_expression] @code{)}
 @*@code{squarefreeResolutionBox (} ideal_expression [@code{,} int_expression] @code{)}
-@*@code{monresExplicit (} monres_expression @code{)}
-@*@code{monresRanks (} monres_expression @code{)}
-@*@code{monresDegrees (} monres_expression @code{,} int_expression @code{)}
-@*@code{monresMatrix (} monres_expression @code{,} int_expression @code{)}
-@*@code{monresApply (} monres_expression @code{,} int_expression
+@*@code{monresRanks (} monresbox_expression @code{)}
+@*@code{monresDegrees (} monresbox_expression @code{,} int_expression @code{)}
+@*@code{monresMatrix (} monresbox_expression @code{,} int_expression @code{)}
+@*@code{monresSparseMatrix (} monresbox_expression @code{,} int_expression @code{)}
+@*@code{monresApply (} monresbox_expression @code{,} int_expression
 @code{,} vector_expression @code{)}
 @item @strong{Type:}
-resolution for the first two commands, @code{monres} for the @code{Box}
-commands, and resolution, intvec, intmat, matrix, or vector for the accessors
+resolution for the first two commands, @code{monresbox} for the @code{Box}
+commands, and intvec, intmat, matrix, smatrix, or vector for the accessors
 @item @strong{Purpose:}
 @code{monomialResolution} computes a minimal free resolution of
 @code{basering/I} for a proper monomial ideal @code{I}.
@@ -5362,11 +5397,12 @@ homology as appropriate for the input. Its Lyubeznik constructor represents
 faces and variable sets by 64-bit blocks and builds one homological degree at
 a time; it also supports rings with more than 64 variables.
 @*
-The @code{Box} variants return a compact object of type @code{monres}.
-@code{monresExplicit} converts it to a resolution.
-@code{monresRanks} and @code{monresDegrees} return its ranks and multidegrees.
-@code{monresMatrix} returns one differential, while @code{monresApply}
-applies that differential without constructing its matrix.
+The @code{Box} variants return a compact object of type @code{monresbox}.
+@code{monresRanks} and @code{monresDegrees} return the ranks and multidegrees
+of the compact object.
+@code{monresMatrix} and @code{monresSparseMatrix} return one differential as
+a @code{matrix} or @code{smatrix}, respectively. @code{monresApply} applies
+a differential without constructing its matrix.
 @*
 The optional positive integer bounds the construction size and defaults to
 @code{200000}.
@@ -5378,20 +5414,19 @@ a global ordering. The squarefree commands require squarefree generators.
 @c example
   ring r=32003,(x,y,z),dp;
   ideal I=xy,xz,yz;
-  monres B=squarefreeResolutionBox(I);
+  monresbox B=squarefreeResolutionBox(I);
   monresRanks(B);
-  matrix D=monresMatrix(B,2);
-  resolution R=monresExplicit(B);
-  betti(R);
+  monresMatrix(B,2);
 @c example
 @end smallexample
 @end table
 @c ref
 See
+@ref{denseResolution};
+@ref{sparseResolution};
 @ref{mres};
 @ref{fres};
-@ref{minres};
-@ref{betti}.
+@ref{minres}.
 @c ref
 @c ---------------------------------------
 
@@ -8037,7 +8072,7 @@ See
 @c ref
 
 @c ---------------------------------------
-@node sortvec, sqrfree, slimgb, Functions
+@node sortvec, sparseResolution, slimgb, Functions
 @subsection sortvec
 @cindex sortvec
 @table @code
@@ -8073,7 +8108,44 @@ See
 @ref{general_lib}.
 @c ref
 @c ---------------------------------------
-@node sqrfree, sprintf, sortvec, Functions
+@node sparseResolution, sqrfree, sortvec, Functions
+@subsection sparseResolution
+@cindex sparseResolution
+@cindex sparseresolution
+@table @code
+@item @strong{Syntax:}
+@code{sparseResolution (} monresbox_expression @code{)}
+@item @strong{Type:}
+sparseresolution
+@item @strong{Purpose:}
+Expands a compact resolution data structure into a sparse resolution.
+Use @code{monresSparseMatrix(B,i)} to expand just the @code{i}-th differential
+of a box @code{B} as an @code{smatrix}.
+For @code{D=sparseResolution(B)}, @code{D[p]} gives the @code{p}-th
+differential as an @code{smatrix}. @code{D[1]} is the row of generators.
+@code{size(D)} counts all stages, including the final stage.
+@code{list(D)} returns their sparse matrices and @code{betti(D)} gives
+the Betti table.
+@item @strong{Example:}
+@smallexample
+@c example
+  ring r=0,(x,y,z),dp;
+  monresbox B=squarefreeResolutionBox(ideal(xy,xz,yz));
+  smatrix d2=monresSparseMatrix(B,2);
+  print(d2);
+  // sparseresolution D=sparseResolution(B);  // all differentials
+@c example
+@end smallexample
+@end table
+@c ref
+See
+@ref{monomialResolution};
+@ref{denseResolution};
+@ref{smatrix};
+@ref{betti}.
+@c ref
+@c ---------------------------------------
+@node sqrfree, sprintf, sparseResolution, Functions
 @subsection sqrfree
 @cindex sqrfree
 @table @code

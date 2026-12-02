@@ -76,7 +76,50 @@ proc mrCheckBox(ideal inputIdeal, def compact, string label)
   intvec ranks=monresRanks(compact);
   mrAssert(ranks[1]==1,label+": rank of F0");
   if (size(inputIdeal)==0) { mrAssert(size(ranks)==1,label+": zero ideal ranks"); }
-  resolution explicitResolution=monresExplicit(compact);
+  mrAssert(typeof(compact)=="monresbox",label+": compact resolution type");
+  sparseresolution sparseMaps=sparseResolution(compact);
+  mrAssert(typeof(sparseMaps)=="sparseresolution",label+": sparse resolution type");
+  def explicitResolution=denseResolution(compact);
+  def denseFromSparse=denseResolution(sparseMaps);
+  mrAssert(typeof(explicitResolution)=="resolution" && typeof(denseFromSparse)=="resolution",
+           label+": dense conversion type");
+  list sparseList=list(sparseMaps);
+  mrAssert(size(sparseList)==size(sparseMaps),label+": sparse list length");
+  resolution converted=resolution(sparseMaps);
+  mrAssert(size(sparseMaps)==size(converted),label+": sparse resolution length");
+  list nativeMaps=list(explicitResolution);
+  list convertedMaps=list(denseFromSparse);
+  mrAssert(size(convertedMaps)==size(nativeMaps),label+": dense conversion length");
+  mrAssert(size(sparseList)==size(nativeMaps),label+": native list length");
+  matrix nativeMap;
+  for (int p=1;p<=size(nativeMaps);p++)
+  {
+    nativeMap=matrix(nativeMaps[p]);
+    def directSparse=monresSparseMatrix(compact,p);
+    def directDense=monresMatrix(compact,p);
+    mrAssert(typeof(directSparse)=="smatrix" && typeof(directDense)=="matrix",
+             label+": direct differential types");
+    mrAssert(directSparse==sparseList[p] && directDense==nativeMap,
+             label+": direct differential dimensions and entries");
+    kill directSparse,directDense;
+    mrAssert(matrix(convertedMaps[p])==nativeMap,label+": dense conversion entries");
+    mrAssert(typeof(sparseList[p])=="smatrix" && typeof(sparseMaps[p])=="smatrix",
+             label+": sparse differential type");
+    mrAssert(nrows(sparseList[p])==nrows(nativeMap) && ncols(sparseList[p])==ncols(nativeMap),
+             label+": displayed differential dimensions");
+    mrAssert(sparseList[p]==sparseMaps[p] && matrix(sparseList[p])==nativeMap,
+             label+": displayed differential entries");
+  }
+  if (size(inputIdeal)==0)
+  {
+    mrAssert(size(sparseList)==2 && sparseList[1][1,1]==0 && sparseList[2][1,1]==1,
+             label+": zero ideal displayed tail");
+  }
+  mrSameBetti(betti(converted),betti(explicitResolution),label+": sparse resolution conversion");
+  mrSameBetti(betti(denseFromSparse),betti(explicitResolution),label+": dense conversion Betti");
+  kill converted;
+  mrSameBetti(betti(sparseMaps),betti(explicitResolution),label+": sparse Betti");
+  mrSameBetti(betti(sparseMaps,0),betti(explicitResolution,0),label+": sparse Betti with option");
   mrSameBetti(betti(explicitResolution),betti(mres(inputIdeal,0)),label+": compact Betti");
   mrCheckComplex(inputIdeal,explicitResolution,label+": compact explicit");
   int stage; int rowIndex; int columnIndex; int variableIndex;
@@ -99,7 +142,14 @@ proc mrCheckBox(ideal inputIdeal, def compact, string label)
     else
     {
       targetDegrees=monresDegrees(compact,stage-1);
-      differential=monresMatrix(compact,stage);
+      differential=matrix(nativeMaps[stage]);
+      mrAssert(nrows(sparseMaps[stage])==ranks[stage] && ncols(sparseMaps[stage])==ranks[stage+1],
+               label+": sparse differential dimensions");
+      if (stage>1)
+      {
+        mrAssert(size(ideal(matrix(sparseMaps[stage-1]*sparseMaps[stage])))==0,
+                 label+": sparse differential composition");
+      }
       mrAssert(nrows(differential)==ranks[stage],label+": matrix rows");
       mrAssert(ncols(differential)==ranks[stage+1],label+": matrix columns");
       sourceVector=0;
@@ -226,7 +276,7 @@ mrAssert(find(string(wideNativeBox),"squarefree Lyubeznik")>0,
 mrCheck(I,1,"more-than-64-variables");
 I=x(70),x(1)*x(2);
 mrCheck(I,1,"formula-second-support-word");
-def formulaSquarefreeBox=squarefreeResolutionBox(I,4);
+monresbox formulaSquarefreeBox=squarefreeResolutionBox(I,4);
 mrAssert(monresRanks(formulaSquarefreeBox)==intvec(1,2,1),"formula squarefree exact budget ranks");
 matrix formulaSquarefreeD2=monresMatrix(formulaSquarefreeBox,2);
 mrAssert(formulaSquarefreeD2[1,1]==-x(1)*x(2) && formulaSquarefreeD2[2,1]==x(70),
@@ -236,7 +286,49 @@ mrAssert(formulaSquarefreeDegree[1,1]==1 && formulaSquarefreeDegree[2,1]==1
          && formulaSquarefreeDegree[70,1]==1,
          "formula squarefree multidegree across support words");
 
+// A copy keeps its maps alive. Editing an extracted smatrix affects only that matrix.
+sparseresolution originalSparse=sparseResolution(formulaSquarefreeBox);
+sparseresolution copiedSparse;
+copiedSparse=originalSparse;
+kill originalSparse;
+smatrix extracted=copiedSparse[2];
+poly expectedEntry=extracted[1,1];
+extracted[1,1]=0;
+smatrix extractedAgain=copiedSparse[2];
+smatrix temporaryMap=sparseResolution(formulaSquarefreeBox)[2];
+mrAssert(temporaryMap==extractedAgain,"index temporary sparse resolution");
+mrAssert(expectedEntry==-x(1)*x(2) && extracted[1,1]==0 && extractedAgain[1,1]==expectedEntry,
+         "sparse resolution owns independent maps");
+
+newstruct("mrWrappedBox","monresbox value");
+proc mrSparse(mrWrappedBox b) { return(sparseResolution(b.value)); }
+proc mrDense(mrWrappedBox b) { return(denseResolution(b.value)); }
+system("install","mrWrappedBox","sparseresolution",mrSparse,1);
+system("install","mrWrappedBox","resolution",mrDense,1);
+mrWrappedBox wrapped;
+wrapped.value=formulaSquarefreeBox;
+mrAssert(sparseResolution(wrapped)[2]==extractedAgain,"sparse conversion dispatch");
+mrSameBetti(betti(denseResolution(wrapped)),betti(copiedSparse),"dense conversion dispatch");
+
 // The known rejection output is part of the standard regression reference.
+"reject invalid conversion arguments";
+sparseResolution(1);
+sparseResolution(formulaSquarefreeBox,1);
+denseResolution(1);
+denseResolution(copiedSparse,1);
+"reject invalid sparse differential indices";
+copiedSparse[0];
+copiedSparse[size(copiedSparse)+1];
+"reject invalid direct differential requests";
+monresSparseMatrix(formulaSquarefreeBox,0);
+monresMatrix(formulaSquarefreeBox,size(copiedSparse)+1);
+monresSparseMatrix(formulaSquarefreeBox,"1");
+"reject sparse differential extraction in a different basering";
+setring smallPrimeRing;
+copiedSparse[1];
+sparseResolution(formulaSquarefreeBox);
+denseResolution(copiedSparse);
+setring wideRing;
 "reject a nonmonomial generator";
 monomialResolution(ideal(x(1)+x(2)));
 "reject a nonsquarefree generator";
@@ -297,7 +389,7 @@ proc mrCheckCycleOrder(ideal J, intvec expectedOrder, def compact, string label)
   }
   matrix secondMap=monresMatrix(compact,2);
   mrAssert(size(ideal(firstMap*secondMap))==0,label+": second map row permutation");
-  mrCheckComplex(J,monresExplicit(compact),label);
+  mrCheckComplex(J,denseResolution(compact),label);
   return(1);
 }
 ring cycleOrderRing=32003,(v(1..8)),dp;
