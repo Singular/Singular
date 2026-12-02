@@ -263,4 +263,57 @@ mrAssert(size(I)==65,"two-word generator-face input size");
 "exercise a two-word generator-face mask under a tight budget";
 squarefreeResolutionBox(I,66);
 
+// A two-variable staircase has one minimal syzygy per consecutive pair.
+// Lower total degrees at dyadic midpoints keep its Lyubeznik complex small.
+ring staircaseRing=32003,(x,y),dp;
+ideal staircase;
+int i; int q; int level;
+for (i=1;i<=65;i++)
+{
+  q=i; level=0;
+  while (q%2==0) { q=q div 2; level++; }
+  staircase[i]=x^(8*i)*y^(660-8*i-level);
+}
+staircase[66]=-staircase[1];
+staircase[67]=staircase[33]*y;
+staircase[68]=staircase[65];
+def staircaseBox=monomialResolutionBox(staircase);
+mrAssert(monresRanks(staircaseBox)==intvec(1,65,64),"general two-word staircase ranks");
+matrix d1=monresMatrix(staircaseBox,1);
+matrix d2=monresMatrix(staircaseBox,2);
+mrAssert(size(ideal(d1*d2))==0,"general two-word staircase composition");
+int lastRowUsed=0;
+for (i=1;i<=64;i++) { if (d2[65,i]!=0) { lastRowUsed=1; } }
+mrAssert(lastRowUsed,"staircase syzygy uses generator 65");
+
+// On this relabeled cycle the degree/lex order has one local minimum.
+// The internal cycle ordering must restore the original F1 coordinates.
+proc mrCheckCycleOrder(ideal J, intvec expectedOrder, def compact, string label)
+{
+  matrix firstMap=monresMatrix(compact,1);
+  for (int j=1;j<=size(expectedOrder);j++)
+  {
+    mrAssert(firstMap[1,j]==J[expectedOrder[j]],label+": first map order");
+  }
+  matrix secondMap=monresMatrix(compact,2);
+  mrAssert(size(ideal(firstMap*secondMap))==0,label+": second map row permutation");
+  mrCheckComplex(J,monresExplicit(compact),label);
+  return(1);
+}
+ring cycleOrderRing=32003,(v(1..8)),dp;
+intvec vertices=1,3,4,6,8,7,5,2;
+intvec weights=2,4,6,8,10,12,14,17;
+ideal edges,weightedEdges;
+int edge; int successor;
+for (edge=1;edge<=8;edge++)
+{
+  successor=(edge%8)+1;
+  edges[edge]=var(vertices[edge])*var(vertices[successor]);
+  weightedEdges[edge]=var(vertices[edge])^weights[edge]*var(vertices[successor])^weights[successor];
+}
+int cycleOrderCheck=mrCheckCycleOrder(edges,intvec(8,1,7,2,3,6,4,5),
+                         squarefreeResolutionBox(edges),"relabeled squarefree cycle");
+cycleOrderCheck=mrCheckCycleOrder(weightedEdges,intvec(1,2,3,4,8,5,6,7),
+                    monomialResolutionBox(weightedEdges),"relabeled weighted cycle");
+
 tst_status(1);$

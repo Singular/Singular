@@ -40,8 +40,6 @@ public:
 using Column=std::map<int,Scalar>;
 struct Cell { Degree degree; Column boundary; };
 using Complex=std::vector<std::vector<Cell>>;
-Complex lyubeznik(const std::vector<Degree>&,coeffs,size_t);
-Complex squarefree(const std::vector<Degree>&,coeffs,size_t,bool&);
 }
 
 // Sparse multigraded Lyubeznik resolution and homogeneous unit cancellation.
@@ -66,11 +64,11 @@ Complex squarefree(const std::vector<Degree>&,coeffs,size_t,bool&);
 // independently; it also guards fill-in during cancellation.  Exceeding
 // it is an explicit failure, never a truncated resolution.
 
-
-
 #include <algorithm>
 #include <climits>
+#include <cstdint>
 #include <deque>
+#include <limits>
 #include <set>
 #include <stdexcept>
 #include <unordered_map>
@@ -80,22 +78,6 @@ namespace monres
 {
 namespace
 {
-
-typedef std::vector<int> Face;
-
-struct FaceHash
-{
-  size_t operator()(const Face& face) const
-  {
-    size_t value = face.size();
-    for (Face::const_iterator it = face.begin(); it != face.end(); ++it)
-      value ^= static_cast<size_t>(*it) + static_cast<size_t>(0x9e3779b9U)
-               + (value << 6) + (value >> 2);
-    return value;
-  }
-};
-
-typedef std::unordered_map<Face, int, FaceHash> FaceIndices;
 
 // Squarefree dispatch may retry a candidate Lyubeznik construction with the
 // support-lattice algorithm when only its combinatorial budget is exhausted.
@@ -131,269 +113,9 @@ static void enqueue(int column, std::deque<int>& candidates,
   }
 }
 
-// Clear all homogeneous unit pivots in one differential.  Incidence sets
-// visit only columns containing the pivot row.  Rows belonging to cells
-// cancelled in the preceding differential are discarded on entry.
-static void cancelLayer(Complex& complex, size_t layer,
-                        std::vector<std::vector<unsigned char> >& alive,
-                        coeffs field, size_t budget, size_t& entryCount)
-{
-  std::vector<Cell>& columns = complex[layer];
-  std::vector<Cell>& rows = complex[layer - 1];
-  std::vector<std::set<int> > incidence(rows.size());
-  std::deque<int> candidates;
-  std::vector<unsigned char> queued(columns.size(), 0);
-
-  for (size_t column = 0; column < columns.size(); ++column)
-  {
-    if (!alive[layer][column]) continue;
-    Column& boundary = columns[column].boundary;
-    for (Column::iterator term = boundary.begin(); term != boundary.end();)
-    {
-      const int row = term->first;
-      if (!alive[layer - 1][row])
-      {
-        boundary.erase(term++);
-        --entryCount;
-      }
-      else
-      {
-        incidence[row].insert(static_cast<int>(column));
-        if (columns[column].degree == rows[row].degree)
-          enqueue(static_cast<int>(column), candidates, queued);
-        ++term;
-      }
-    }
-  }
-
-  while (!candidates.empty())
-  {
-    if (siCntrlc) throw std::runtime_error("monres interrupted");
-    const int pivotColumn = candidates.front();
-    candidates.pop_front();
-    queued[pivotColumn] = 0;
-    if (!alive[layer][pivotColumn]) continue;
-
-    Column& pivot = columns[pivotColumn].boundary;
-    int pivotRow = -1;
-    size_t smallestIncidence = columns.size() + 1;
-    for (Column::const_iterator term = pivot.begin(); term != pivot.end(); ++term)
-    {
-      const int row = term->first;
-      if (columns[pivotColumn].degree == rows[row].degree
-          && incidence[row].size() < smallestIncidence)
-      {
-        pivotRow = row;
-        smallestIncidence = incidence[row].size();
-      }
-    }
-    if (pivotRow < 0) continue;
-
-    const Scalar unit = pivot.find(pivotRow)->second;
-    // Copy the incident indices: sparse updates mutate the incidence sets.
-    const std::vector<int> targets(incidence[pivotRow].begin(),
-                                   incidence[pivotRow].end());
-    for (size_t targetIndex = 0; targetIndex < targets.size(); ++targetIndex)
-    {
-      const int targetColumn = targets[targetIndex];
-      if (targetColumn == pivotColumn) continue;
-      Column& target = columns[targetColumn].boundary;
-      const Scalar factor = target.find(pivotRow)->second / unit;
-      for (Column::const_iterator term = pivot.begin(); term != pivot.end(); ++term)
-      {
-        const int row = term->first;
-        const Scalar correction = factor * term->second;
-        Column::iterator previous = target.find(row);
-        if (previous == target.end())
-        {
-          const Scalar value = Scalar(0, field) - correction;
-          if (!value.isZero())
-          {
-            consume(entryCount, budget,
-                    "monomial resolution exceeded its sparse entry budget during cancellation");
-            target.insert(std::make_pair(row, value));
-            incidence[row].insert(targetColumn);
-            if (columns[targetColumn].degree == rows[row].degree)
-              enqueue(targetColumn, candidates, queued);
-          }
-        }
-        else
-        {
-          const Scalar value = previous->second - correction;
-          if (value.isZero())
-          {
-            target.erase(previous);
-            incidence[row].erase(targetColumn);
-            --entryCount;
-          }
-          else previous->second = value;
-        }
-      }
-    }
-
-    for (Column::const_iterator term = pivot.begin(); term != pivot.end(); ++term)
-      incidence[term->first].erase(pivotColumn);
-    entryCount -= pivot.size();
-    pivot.clear();
-    alive[layer][pivotColumn] = 0;
-    alive[layer - 1][pivotRow] = 0;
-    entryCount -= rows[pivotRow].boundary.size();
-    rows[pivotRow].boundary.clear();
-
-    // After clearing the pivot row, the chain condition makes the pivot
-    // coordinate of the next differential zero in the new basis.  Its old
-    // stored row can simply be dropped when that layer is processed.  The
-    // remaining coordinates of the adjacent maps do not change.
-  }
-}
-
-static void minimize(Complex& complex, coeffs field, size_t budget,
-                     size_t& entryCount)
-{
-  std::vector<std::vector<unsigned char> > alive(complex.size());
-  for (size_t layer = 0; layer < complex.size(); ++layer)
-    alive[layer].assign(complex[layer].size(), 1);
-
-  // Earlier maps subsequently lose only columns, so no new unit can
-  // appear there.  A single ascending pass therefore suffices.
-  for (size_t layer = 2; layer < complex.size(); ++layer)
-    cancelLayer(complex, layer, alive, field, budget, entryCount);
-
-  std::vector<std::vector<int> > renumber(complex.size());
-  for (size_t layer = 0; layer < complex.size(); ++layer)
-  {
-    renumber[layer].assign(complex[layer].size(), -1);
-    int next = 0;
-    for (size_t cell = 0; cell < complex[layer].size(); ++cell)
-      if (alive[layer][cell]) renumber[layer][cell] = next++;
-  }
-
-  for (size_t layer = 0; layer < complex.size(); ++layer)
-  {
-    std::vector<Cell> compact;
-    for (size_t cell = 0; cell < complex[layer].size(); ++cell)
-    {
-      if (!alive[layer][cell]) continue;
-      Cell next;
-      next.degree.swap(complex[layer][cell].degree);
-      if (layer > 0)
-        for (Column::const_iterator term = complex[layer][cell].boundary.begin();
-             term != complex[layer][cell].boundary.end(); ++term)
-        {
-          const int row = renumber[layer - 1][term->first];
-          if (row >= 0) next.boundary.insert(std::make_pair(row, term->second));
-        }
-      compact.push_back(std::move(next));
-    }
-    complex[layer].swap(compact);
-  }
-  while (complex.size() > 1 && complex.back().empty()) complex.pop_back();
-}
 
 } // anonymous namespace
 
-Complex lyubeznik(const std::vector<Degree>& generators, coeffs field,
-                  size_t budget)
-{
-  if (budget == 0)
-    throw std::runtime_error("monomial resolution budget must be positive");
-  if (generators.size() >= static_cast<size_t>(INT_MAX))
-    throw std::runtime_error("too many monomial generators for resolution indices");
-  const size_t variables = generators.empty() ? 0 : generators.front().size();
-  for (size_t generator = 0; generator < generators.size(); ++generator)
-  {
-    if (generators[generator].size() != variables)
-      throw std::runtime_error("inconsistent monomial exponent-vector lengths");
-    for (size_t variable = 0; variable < variables; ++variable)
-      if (generators[generator][variable] < 0)
-        throw std::runtime_error("negative monomial exponent in resolution input");
-  }
-
-  Complex result(1);
-  Cell augmentation;
-  augmentation.degree.assign(variables, 0);
-  result[0].push_back(std::move(augmentation));
-  size_t cellCount = 1;
-  size_t entryCount = 0;
-  std::vector<Face> previousFaces(1);
-
-  for (size_t layer = 1; !previousFaces.empty(); ++layer)
-  {
-    FaceIndices previousIndices;
-    previousIndices.reserve(previousFaces.size());
-    for (size_t index = 0; index < previousFaces.size(); ++index)
-      previousIndices.insert(std::make_pair(previousFaces[index], static_cast<int>(index)));
-
-    std::vector<Face> nextFaces;
-    std::vector<Cell> nextCells;
-    for (size_t suffix = 0; suffix < previousFaces.size(); ++suffix)
-    {
-      const Face& previous = previousFaces[suffix];
-      const int first = previous.empty() ? static_cast<int>(generators.size())
-                                        : previous.front();
-      for (int generator = 0; generator < first; ++generator)
-      {
-        Degree degree = result[layer - 1][suffix].degree;
-        for (size_t variable = 0; variable < variables; ++variable)
-          degree[variable] = std::max(degree[variable], generators[generator][variable]);
-        bool admissible = true;
-        for (int earlier = 0; earlier < generator; ++earlier)
-          if (divides(generators[earlier], degree))
-          {
-            admissible = false;
-            break;
-          }
-        if (!admissible) continue;
-        consume(cellCount, budget, "monomial resolution exceeded its cell budget");
-        if (nextCells.size() >= static_cast<size_t>(INT_MAX))
-          throw std::runtime_error("too many cells for monomial resolution indices");
-
-        Face face;
-        face.reserve(previous.size() + 1);
-        face.push_back(generator);
-        face.insert(face.end(), previous.begin(), previous.end());
-        Cell cell;
-        cell.degree.swap(degree);
-        Face facet;
-        facet.reserve(previous.size());
-        for (size_t removed = 0; removed < face.size(); ++removed)
-        {
-          facet.clear();
-          facet.insert(facet.end(), face.begin(), face.begin() + removed);
-          facet.insert(facet.end(), face.begin() + removed + 1, face.end());
-          const FaceIndices::const_iterator row = previousIndices.find(facet);
-          if (row == previousIndices.end())
-            throw std::runtime_error("internal error: missing admissible Lyubeznik facet");
-          consume(entryCount, budget, "monomial resolution exceeded its sparse entry budget");
-          cell.boundary.insert(std::make_pair(row->second,
-                               Scalar((removed % 2 == 0) ? 1 : -1, field)));
-        }
-        nextFaces.push_back(std::move(face));
-        nextCells.push_back(std::move(cell));
-      }
-    }
-    if (nextCells.empty()) break;
-    result.push_back(std::move(nextCells));
-    previousFaces.swap(nextFaces);
-  }
-
-  minimize(result, field, budget, entryCount);
-  return result;
-}
-
-} // namespace monres
-
-
-
-#include <algorithm>
-#include <cstdint>
-#include <limits>
-#include <set>
-#include <stdexcept>
-#include <utility>
-
-namespace monres
-{
 namespace squarefree_detail
 {
 
@@ -459,6 +181,23 @@ struct SupportOrder
 // supports use the same operations but have independent word counts.
 template <typename Mask> struct NativeMaskOps;
 
+// Faces always use generator bits. Non-squarefree labels retain their
+// actual exponents, so extracting a differential preserves large powers.
+template <> struct NativeMaskOps<Degree>
+{
+  static Degree zero(std::size_t variables) { return Degree(variables, 0); }
+  static void joinInto(Degree& result, const Degree& left, const Degree& right)
+  {
+    result.resize(left.size());
+    for (std::size_t v = 0; v < left.size(); ++v)
+      result[v] = std::max(left[v], right[v]);
+  }
+  static bool contains(const Degree& small, const Degree& large)
+  {
+    return divides(small, large);
+  }
+};
+
 template <> struct NativeMaskOps<std::uint64_t>
 {
   static std::uint64_t zero(std::size_t) { return 0; }
@@ -473,9 +212,9 @@ template <> struct NativeMaskOps<std::uint64_t>
     return bit;
 #endif
   }
-  static std::uint64_t joined(std::uint64_t left, std::uint64_t right)
+  static void joinInto(std::uint64_t& result, std::uint64_t left, std::uint64_t right)
   {
-    return left | right;
+    result = left | right;
   }
   static bool contains(std::uint64_t small, std::uint64_t large)
   {
@@ -496,17 +235,6 @@ template <> struct NativeMaskOps<std::uint64_t>
     value &= value - 1;
     return true;
   }
-  static Degree degree(std::uint64_t value, std::size_t variables)
-  {
-    Degree result(variables, 0);
-    while (value != 0)
-    {
-      const std::size_t bit = first(value);
-      if (bit < variables) result[bit] = 1;
-      value &= value - 1;
-    }
-    return result;
-  }
 };
 
 template <> struct NativeMaskOps<Support>
@@ -525,12 +253,11 @@ template <> struct NativeMaskOps<Support>
         return 64 * word + NativeMaskOps<std::uint64_t>::first(value[word]);
     return value.size() * 64;
   }
-  static Support joined(const Support& left, const Support& right)
+  static void joinInto(Support& result, const Support& left, const Support& right)
   {
-    Support result(left);
+    result.resize(left.size());
     for (std::size_t word = 0; word < result.size(); ++word)
-      result[word] |= right[word];
-    return result;
+      result[word] = left[word] | right[word];
   }
   static bool contains(const Support& small, const Support& large)
   {
@@ -558,10 +285,6 @@ template <> struct NativeMaskOps<Support>
         return true;
       }
     return false;
-  }
-  static Degree degree(const Support& value, std::size_t variables)
-  {
-    return degreeOf(value, variables);
   }
 };
 
@@ -849,11 +572,62 @@ std::vector<int> nativeCancelLayer(std::vector<NativeCell<Mask> >& rows,
   return columnNumber;
 }
 
-template <typename VariableMask, typename FaceMask>
-Complex nativeSquarefreeLyubeznik(
+template <typename Label>
+class EarlierDivisor
+{
+  const std::vector<Label>& generators;
+public:
+  explicit EarlierDivisor(const std::vector<Label>& labels) : generators(labels) {}
+  bool found(std::size_t next, const Label&, const Label& joined) const
+  {
+    for (std::size_t i = 0; i < next; ++i)
+      if (NativeMaskOps<Label>::contains(generators[i], joined)) return true;
+    return false;
+  }
+};
+
+template <>
+class EarlierDivisor<std::uint64_t>
+{
+  const std::vector<std::uint64_t>& generators;
+  std::vector<std::uint64_t> blockers;
+public:
+  explicit EarlierDivisor(const std::vector<std::uint64_t>& labels)
+    : generators(labels)
+  {
+    for (std::uint64_t edge : labels)
+    {
+      const std::uint64_t remaining = edge & (edge - 1);
+      if (remaining == 0 || (remaining & (remaining - 1)) != 0) return;
+    }
+    std::uint64_t neighbors[64] = {};
+    blockers.reserve(labels.size());
+    for (std::uint64_t edge : labels)
+    {
+      const std::size_t a = NativeMaskOps<std::uint64_t>::first(edge);
+      const std::size_t b = NativeMaskOps<std::uint64_t>::first(edge & (edge - 1));
+      blockers.push_back(neighbors[a] | neighbors[b]);
+      neighbors[a] |= std::uint64_t(1) << b;
+      neighbors[b] |= std::uint64_t(1) << a;
+    }
+  }
+  bool found(std::size_t next, std::uint64_t suffix, std::uint64_t joined) const
+  {
+    // An admissible suffix contains no edge earlier than next.  The newly
+    // covered earlier edges must therefore join an endpoint to the suffix.
+    if (!blockers.empty()) return (blockers[next] & suffix) != 0;
+    for (std::size_t i = 0; i < next; ++i)
+      if (NativeMaskOps<std::uint64_t>::contains(generators[i], joined)) return true;
+    return false;
+  }
+};
+
+template <typename VariableMask, typename FaceMask, typename Emit>
+void nativeLyubeznik(
   const std::vector<VariableMask>& generatorSupports,
-  std::size_t variables, std::size_t variableWords,
-  std::size_t faceWords, coeffs field, std::size_t budget)
+  const std::vector<int>& generatorOrder,
+  std::size_t labelSize,
+  std::size_t faceWords, coeffs field, std::size_t budget, Emit& emit)
 {
   typedef std::unordered_map<FaceMask, int, NativeMaskHash<FaceMask> >
     FaceIndices;
@@ -863,14 +637,14 @@ Complex nativeSquarefreeLyubeznik(
   const std::size_t generators = generatorSupports.size();
   std::size_t cellCount = 1;
   std::size_t entryCount = 0;
-  std::vector<MaskLayer> finished;
+  const EarlierDivisor<VariableMask> earlierDivisor(generatorSupports);
   MaskLayer pending;
-  pending.push_back(MaskCell(NativeMaskOps<VariableMask>::zero(variableWords)));
+  pending.push_back(MaskCell(NativeMaskOps<VariableMask>::zero(labelSize)));
 
   std::vector<FaceMask> previousFaces(
     1, NativeMaskOps<FaceMask>::zero(faceWords));
   std::vector<VariableMask> previousSupports(
-    1, NativeMaskOps<VariableMask>::zero(variableWords));
+    1, NativeMaskOps<VariableMask>::zero(labelSize));
   std::vector<int> previousToPending(1, 0);
 
   for (std::size_t layer = 1; !previousFaces.empty(); ++layer)
@@ -884,6 +658,7 @@ Complex nativeSquarefreeLyubeznik(
     std::vector<FaceMask> nextFaces;
     std::vector<VariableMask> nextSupports;
     MaskLayer nextCells;
+    VariableMask support;
     for (std::size_t suffix = 0; suffix < previousFaces.size(); ++suffix)
     {
       const std::size_t first = NativeMaskOps<FaceMask>::empty(
@@ -891,17 +666,10 @@ Complex nativeSquarefreeLyubeznik(
                                : NativeMaskOps<FaceMask>::first(previousFaces[suffix]);
       for (std::size_t generator = 0; generator < first; ++generator)
       {
-        VariableMask support = NativeMaskOps<VariableMask>::joined(
-          previousSupports[suffix], generatorSupports[generator]);
-        bool admissible = true;
-        for (std::size_t earlier = 0; earlier < generator; ++earlier)
-          if (NativeMaskOps<VariableMask>::contains(
-                generatorSupports[earlier], support))
-          {
-            admissible = false;
-            break;
-          }
-        if (!admissible) continue;
+        NativeMaskOps<VariableMask>::joinInto(
+          support, previousSupports[suffix], generatorSupports[generator]);
+        if (earlierDivisor.found(generator, previousSupports[suffix], support))
+          continue;
 
         consume(cellCount, budget,
                 "monomial resolution exceeded its cell budget");
@@ -922,7 +690,7 @@ Complex nativeSquarefreeLyubeznik(
           typename FaceIndices::const_iterator row = previousIndices.find(facet);
           if (row == previousIndices.end())
             throw std::runtime_error(
-              "internal error: missing admissible squarefree Lyubeznik facet");
+              "internal error: missing admissible Lyubeznik facet");
           const int activeRow = previousToPending[row->second];
           if (activeRow >= 0)
           {
@@ -944,22 +712,35 @@ Complex nativeSquarefreeLyubeznik(
 
     if (nextCells.empty())
     {
-      finished.push_back(std::move(pending));
+      emit(pending);
       break;
     }
 
     std::vector<int> nextToPending(nextCells.size());
     if (layer == 1)
     {
-      finished.push_back(std::move(pending));
-      for (std::size_t i = 0; i < nextToPending.size(); ++i)
-        nextToPending[i] = static_cast<int>(i);
+      emit(pending);
+      if (generatorOrder.empty())
+        for (std::size_t i = 0; i < nextToPending.size(); ++i)
+          nextToPending[i] = static_cast<int>(i);
+      else {
+        // Enumerate raw faces in the chosen order, but keep the augmentation
+        // and the row indices of its syzygies in canonical generator order.
+        std::vector<int> inverse(generatorOrder.size());
+        for (std::size_t i=0;i<generatorOrder.size();++i)
+          inverse[generatorOrder[i]]=static_cast<int>(i);
+        MaskLayer canonical;
+        canonical.reserve(nextCells.size());
+        for (int i:inverse) canonical.push_back(std::move(nextCells[i]));
+        nextCells.swap(canonical);
+        nextToPending=generatorOrder;
+      }
     }
     else
     {
       nextToPending = nativeCancelLayer(
         pending, nextCells, field, budget, entryCount);
-      finished.push_back(std::move(pending));
+      emit(pending);
     }
     pending.swap(nextCells);
     previousFaces.swap(nextFaces);
@@ -967,34 +748,13 @@ Complex nativeSquarefreeLyubeznik(
     previousToPending.swap(nextToPending);
   }
 
-  while (finished.size() > 1 && finished.back().empty())
-    finished.pop_back();
-  Complex result;
-  result.reserve(finished.size());
-  for (std::size_t layer = 0; layer < finished.size(); ++layer)
-  {
-    result.push_back(std::vector<Cell>());
-    result.back().reserve(finished[layer].size());
-    for (std::size_t column = 0; column < finished[layer].size(); ++column)
-    {
-      Cell cell;
-      cell.degree = NativeMaskOps<VariableMask>::degree(
-        finished[layer][column].support, variables);
-      for (NativeColumn::iterator term =
-             finished[layer][column].boundary.begin();
-           term != finished[layer][column].boundary.end(); ++term)
-        cell.boundary.insert(std::make_pair(
-          term->row, std::move(term->coefficient)));
-      result.back().push_back(std::move(cell));
-    }
-    MaskLayer().swap(finished[layer]);
-  }
-  return result;
 }
 
-Complex squarefreeLyubeznik(const std::vector<Support>& generators,
-                            std::size_t variables, coeffs field,
-                            std::size_t budget)
+template <typename Emit>
+void squarefreeLyubeznik(const std::vector<Support>& generators,
+                         const std::vector<int>& order,
+                         std::size_t variables, coeffs field,
+                         std::size_t budget, Emit& emit)
 {
   const std::size_t variableWords = (variables + 63) / 64;
   const std::size_t faceWords = (generators.size() + 63) / 64;
@@ -1005,16 +765,16 @@ Complex squarefreeLyubeznik(const std::vector<Support>& generators,
     for (std::size_t i = 0; i < generators.size(); ++i)
       compact.push_back(generators[i].empty() ? 0 : generators[i][0]);
     if (generators.size() <= 64)
-      return nativeSquarefreeLyubeznik<std::uint64_t, std::uint64_t>(
-        compact, variables, variableWords, faceWords, field, budget);
-    return nativeSquarefreeLyubeznik<std::uint64_t, Support>(
-      compact, variables, variableWords, faceWords, field, budget);
+      return nativeLyubeznik<std::uint64_t, std::uint64_t>(
+        compact, order, variableWords, faceWords, field, budget, emit);
+    return nativeLyubeznik<std::uint64_t, Support>(
+      compact, order, variableWords, faceWords, field, budget, emit);
   }
   if (generators.size() <= 64)
-    return nativeSquarefreeLyubeznik<Support, std::uint64_t>(
-      generators, variables, variableWords, faceWords, field, budget);
-  return nativeSquarefreeLyubeznik<Support, Support>(
-    generators, variables, variableWords, faceWords, field, budget);
+    return nativeLyubeznik<Support, std::uint64_t>(
+      generators, order, variableWords, faceWords, field, budget, emit);
+  return nativeLyubeznik<Support, Support>(
+    generators, order, variableWords, faceWords, field, budget, emit);
 }
 
 // Account for simultaneously stored coefficients, including copies used by
@@ -1173,46 +933,16 @@ bool preferLyubeznik(const std::vector<Support>& generators)
 
 } // namespace squarefree_detail
 
-Complex squarefree(const std::vector<Degree>& generators,
-                   coeffs field, std::size_t budget,
-                   bool& usedSupportLattice)
+static Complex supportResolution(const std::vector<Degree>& generators,
+                                 const std::vector<squarefree_detail::Support>& generatorSupports,
+                                 coeffs field, std::size_t budget)
 {
   using namespace squarefree_detail;
-  usedSupportLattice = true;
   const std::size_t variables = generators.empty() ? 0 : generators[0].size();
   if (budget == 0 || generators.size() >= budget)
     throw std::runtime_error("squarefree resolution cells exceed budget");
   if (generators.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()))
     throw std::runtime_error("squarefree resolution has too many generators");
-
-  std::vector<Support> generatorSupports;
-  generatorSupports.reserve(generators.size());
-  for (std::size_t i = 0; i < generators.size(); ++i)
-  {
-    if (generators[i].size() != variables)
-      throw std::runtime_error("inconsistent generator degree vectors");
-    generatorSupports.push_back(supportOf(generators[i]));
-  }
-
-  // Quadratic squarefree ideals are much cheaper as Lyubeznik faces and
-  // cancellation than as repeated support-homology problems.  The same holds
-  // for disjoint supports, where the Lyubeznik/Taylor complex is already
-  // minimal.  If that construction reaches the caller's budget, retain the
-  // support algorithm so dispatch does not turn a formerly successful input
-  // into a budget failure.
-  if (generators.size() > 1 && preferLyubeznik(generatorSupports))
-  {
-    try
-    {
-      Complex candidate = squarefreeLyubeznik(
-        generatorSupports, variables, field, budget);
-      usedSupportLattice = false;
-      return candidate;
-    }
-    catch (const LyubeznikBudgetExceeded&)
-    {
-    }
-  }
 
   const Scalar zero(0, field);
   const Scalar one(1, field);
@@ -1369,6 +1099,35 @@ static size_t powerOfTwo(size_t exponent,size_t limit,const char* message) {
   return value;
 }
 
+// For an equigenerated ideal in descending lex order, let m be the largest
+// variable index in u. Any earlier generator first exceeds u at an index s<m
+// (outside supp(u) if all generators are squarefree). If x_s*u/x_m is present
+// for every such s, these variables generate the colon: each covers all
+// earlier generators whose first excess is s. Moreover x_s*u/x_m is the
+// lex-largest degree-d divisor of x_s*u, hence its earliest generator.
+static bool stableExchanges(const std::vector<Degree>& generators, size_t j,
+                            bool squarefree, std::map<int,int>& decomposition)
+{
+  const Degree& u=generators[j];
+  size_t m=u.size()-1;
+  while (u[m]==0) --m; // positive total degree was checked by the caller
+  Degree exchange=u;
+  --exchange[m];
+  const auto stop=generators.begin()+j;
+  for (size_t s=0; s<m; ++s) {
+    if (squarefree && u[s]!=0) continue;
+    if (u[s]==std::numeric_limits<long>::max()) return false;
+    ++exchange[s];
+    const auto divisor=std::lower_bound(generators.begin(),stop,exchange,
+        [](const Degree& a,const Degree& b) { return a>b; });
+    if (divisor==stop || *divisor!=exchange) return false;
+    decomposition.emplace_hint(decomposition.end(),static_cast<int>(s),
+                               static_cast<int>(divisor-generators.begin()));
+    --exchange[s];
+  }
+  return true;
+}
+
 } // namespace regular_detail
 
 bool regularQuotientData(const std::vector<Degree>& generators,
@@ -1386,6 +1145,8 @@ bool regularQuotientData(const std::vector<Degree>& generators,
   // rather than relying on the caller's sorting convention.  An overflow in
   // this optional recognition path is a failure to recognize, not a result.
   unsigned long long previousDegree = 0;
+  bool equigeneratedLex = true;
+  bool squarefree = true;
   for (size_t j = 0; j < count; ++j) {
     if (generators[j].size() != variables) return false;
     unsigned long long total = 0;
@@ -1393,8 +1154,11 @@ bool regularQuotientData(const std::vector<Degree>& generators,
       if (exponent < 0 || static_cast<unsigned long long>(exponent) >
           std::numeric_limits<unsigned long long>::max() - total) return false;
       total += static_cast<unsigned long long>(exponent);
+      if (exponent>1) squarefree=false;
     }
     if (total == 0 || total < previousDegree) return false;
+    if (j>0 && (total!=previousDegree || !(generators[j-1]>generators[j])))
+      equigeneratedLex=false;
     previousDegree = total;
   }
 
@@ -1402,10 +1166,13 @@ bool regularQuotientData(const std::vector<Degree>& generators,
   std::vector<std::map<int, int>> decomposition(count);
   for (size_t j = 1; j < count; ++j) {
     if(siCntrlc) throw std::runtime_error("monres interrupted");
+    const bool stable=equigeneratedLex &&
+        stableExchanges(generators,j,squarefree,decomposition[j]);
+    if (!stable) decomposition[j].clear(); // discard an incomplete exchange set
     // q_i=u_i/gcd(u_i,u_j) generates the colon.  Record every q_i=x_s;
     // its earliest occurrence is exactly g(x_s*u_j), since the input is
     // minimal and hence no q_i is 1.
-    for (size_t i = 0; i < j; ++i) {
+    for (size_t i = 0; !stable && i < j; ++i) {
       int singleton = -1;
       bool nonlinear = false;
       for (size_t v = 0; v < variables; ++v) {
@@ -1421,7 +1188,7 @@ bool regularQuotientData(const std::vector<Degree>& generators,
 
     // The colon is generated by variables iff every q_i is divisible by at
     // least one of the variable generators just collected.
-    for (size_t i = 0; i < j; ++i) {
+    for (size_t i = 0; !stable && i < j; ++i) {
       bool covered = false;
       for (int s : sets[j])
         if (generators[i][s] > generators[j][s]) { covered = true; break; }
@@ -1521,6 +1288,7 @@ struct RegularFormula {
   std::vector<size_t> colonStarts;
   std::vector<int> colonVariables;
   std::vector<int> decomposition;
+  std::vector<int> quotientVariables; // -1 when x_s*u/g(x_s*u) is nonlinear
   std::vector<std::vector<size_t> > combinations;
   // offsets[p][j] is the first cell belonging to generator j in F_p.
   std::vector<std::vector<size_t> > offsets;
@@ -1618,7 +1386,7 @@ struct PackedComplex {
         +regular->generatorSupports.size()*sizeof(uint64_t)
         +regular->colonStarts.size()*sizeof(size_t)
         +regular->colonVariables.size()*sizeof(int)
-        +regular->decomposition.size()*sizeof(int);
+        +(regular->decomposition.size()+regular->quotientVariables.size())*sizeof(int);
       for(const auto& offset:regular->offsets) n+=offset.size()*sizeof(size_t);
       for(const auto& row:regular->combinations) n+=row.size()*sizeof(size_t);
     }
@@ -1632,45 +1400,221 @@ struct PackedComplex {
 using Box=std::shared_ptr<const PackedComplex>;
 static int boxType=0;
 
+// Keep finished Lyubeznik labels and sorted terms in their native
+// representation until writing the final arrays.
+struct LayerPacker {
+  PackedComplex& box;
+  const coeffs field;
+  explicit LayerPacker(PackedComplex& result) : box(result), field(result.owner->cf) {}
+
+  static const Degree& label(const Cell& cell) { return cell.degree; }
+  template<class Label>
+  static const Label& label(const squarefree_detail::NativeCell<Label>& cell) {
+    return cell.support;
+  }
+  static int row(const Column::value_type& term) { return term.first; }
+  static int row(const squarefree_detail::NativeTerm& term) { return term.row; }
+  static Scalar& coefficient(Column::value_type& term) { return term.second; }
+  static Scalar& coefficient(squarefree_detail::NativeTerm& term) { return term.coefficient; }
+
+  void appendLabel(PackedLayer& layer, const Degree& degree) const {
+    if (!box.squarefree) {
+      layer.degrees.insert(layer.degrees.end(),degree.begin(),degree.end());
+      return;
+    }
+    // The support lattice builder supplies dense labels.
+    const size_t offset=layer.supports.size();
+    layer.supports.resize(offset+(degree.size()+63)/64,0);
+    for (size_t v=0;v<degree.size();++v)
+      if (degree[v]) layer.supports[offset+v/64]|=uint64_t(1)<<(v%64);
+  }
+  static void appendLabel(PackedLayer& layer, std::uint64_t mask) {
+    layer.supports.push_back(mask);
+  }
+  static void appendLabel(PackedLayer& layer, const squarefree_detail::Support& mask) {
+    layer.supports.insert(layer.supports.end(),mask.begin(),mask.end());
+  }
+
+  template<class CellType>
+  void operator()(std::vector<CellType>& level) const {
+    box.layers.emplace_back();
+    PackedLayer& layer=box.layers.back();
+    layer.rank=level.size();
+    if (box.squarefree)
+      layer.supports.reserve(layer.rank*((box.owner->N+63)/64));
+    else layer.degrees.reserve(layer.rank*box.owner->N);
+    size_t nnz=0;
+    layer.signedCoefficients=true;
+    for (auto& cell:level) {
+      nnz+=cell.boundary.size();
+      if (layer.signedCoefficients)
+        for (auto& term:cell.boundary) {
+          const number value=coefficient(term).value;
+          if (!n_IsOne(value,field) && !n_IsMOne(value,field)) {
+            layer.signedCoefficients=false;
+            break;
+          }
+        }
+    }
+    layer.rows.reserve(nnz);
+    layer.starts.reserve(layer.rank+1);
+    if (layer.signedCoefficients) layer.negative.assign((nnz+63)/64,0);
+    else layer.values.reserve(nnz);
+    layer.starts.push_back(0);
+    for (auto& cell:level) {
+      appendLabel(layer,label(cell));
+      for (auto& term:cell.boundary) {
+        Scalar& value=coefficient(term);
+        const size_t k=layer.rows.size();
+        layer.rows.push_back(row(term));
+        if (layer.signedCoefficients) {
+          if (!n_IsOne(value.value,field)) layer.negative[k/64]|=uint64_t(1)<<(k%64);
+        } else {
+          layer.values.push_back(value.value);
+          value.field=NULL; // Transfer ownership to the box.
+        }
+      }
+      layer.starts.push_back(layer.rows.size());
+    }
+    std::vector<CellType>().swap(level);
+  }
+};
+
 static Box pack(Complex& c,ring r,bool sf,const char* method) {
   std::shared_ptr<PackedComplex> b(new PackedComplex(r,sf,method));
   b->layers.reserve(c.size());
-  for (auto& level:c) {
-    b->layers.emplace_back(); PackedLayer& l=b->layers.back();
-    l.rank=level.size();
-    const size_t words=(r->N+63)/64;
-    if(sf) l.supports.resize(l.rank*words,0);
-    else l.degrees.reserve(l.rank*r->N);
-    size_t nnz=0; for(const auto& cell:level) nnz+=cell.boundary.size();
-    l.signedCoefficients=true;
-    for(const auto& cell:level) for(const auto& term:cell.boundary)
-      if(!n_IsOne(term.second.value,r->cf) && !n_IsMOne(term.second.value,r->cf))
-        l.signedCoefficients=false;
-    l.rows.reserve(nnz); l.starts.reserve(l.rank+1);
-    if(l.signedCoefficients) l.negative.assign((nnz+63)/64,0);
-    else l.values.reserve(nnz);
-    l.starts.push_back(0);
-    for(size_t j=0;j<level.size();++j) {
-      if(sf) {
-        for(int v=0;v<r->N;++v)
-          if(level[j].degree[v]) l.supports[j*words+v/64]|=uint64_t(1)<<(v%64);
-      } else l.degrees.insert(l.degrees.end(),level[j].degree.begin(),level[j].degree.end());
-      for(auto& term:level[j].boundary) {
-        const size_t k=l.rows.size();
-        l.rows.push_back(term.first);
-        if(l.signedCoefficients) {
-          // In characteristic two, -1 equals +1 and n_IsOne wins.
-          if(!n_IsOne(term.second.value,r->cf)) l.negative[k/64]|=uint64_t(1)<<(k%64);
-        } else {
-          l.values.push_back(term.second.value);
-          term.second.field=NULL; // Transfer coefficient ownership, without copy.
-        }
-      }
-      l.starts.push_back(l.rows.size());
-    }
-    std::vector<Cell>().swap(level);
-  }
+  LayerPacker emit(*b);
+  for (auto& level:c) emit(level);
   return b;
+}
+
+// If an edge comes before both neighbors on a cycle, no L-admissible
+// face can contain both of those neighbors: their lcm covers the earlier
+// edge. Alternating the edges gives floor(n/2) such local minima. The
+// same divisibility holds after replacing x_i throughout by x_i^a_i.
+static std::vector<int> cycleGeneratorOrder(const std::vector<Degree>& generators,
+                                            bool& squarefree) {
+  const size_t n=generators.size();
+  if (n<8 || n>generators[0].size()) return {};
+  struct Vertex {
+    int first=-1, second=-1;
+    long power=0;
+  };
+  std::vector<Vertex> vertices(generators[0].size());
+  std::vector<std::pair<int,int> > edges;
+  edges.reserve(n);
+  squarefree=true;
+  for (size_t e=0;e<n;++e) {
+    int a=-1,b=-1;
+    for (size_t v=0;v<vertices.size();++v) {
+      const long power=generators[e][v];
+      if (power==0) continue;
+      if (b!=-1) return {};
+      if (a==-1) a=static_cast<int>(v);
+      else b=static_cast<int>(v);
+      Vertex& vertex=vertices[v];
+      if (vertex.first==-1) {
+        vertex.first=static_cast<int>(e);
+        vertex.power=power;
+      } else {
+        if (vertex.second!=-1 || vertex.power!=power) return {};
+        vertex.second=static_cast<int>(e);
+      }
+      if (power!=1) squarefree=false;
+    }
+    if (b==-1) return {};
+    edges.emplace_back(a,b);
+  }
+  // Follow the component of edge zero. A missing neighbor or early return
+  // rules out paths and disconnected unions of cycles.
+  std::vector<int> cycle;
+  cycle.reserve(n);
+  int edge=0, endpoint=edges[0].second;
+  do {
+    cycle.push_back(edge);
+    const Vertex& v=vertices[endpoint];
+    edge=v.first==edge ? v.second : v.first;
+    if (edge<0) return {};
+    const auto& next=edges[edge];
+    endpoint=next.first==endpoint ? next.second : next.first;
+  } while (edge!=0);
+  if (cycle.size()!=n) return {};
+  int minima=0;
+  for (size_t i=0;i<n;++i)
+    if (cycle[i]<cycle[(i+n-1)%n] && cycle[i]<cycle[(i+1)%n]) ++minima;
+  // Improve only the one-minimum ordering, gaining at least three minima.
+  if (minima!=1) return {};
+  std::vector<int> order;
+  order.reserve(n);
+  for (size_t i=0;i+1<n;i+=2) order.push_back(cycle[i]);
+  for (size_t i=1;i<n;i+=2) order.push_back(cycle[i]);
+  if (n%2) order.push_back(cycle.back());
+  return order;
+}
+
+static Box packedLyubeznikInOrder(const std::vector<Degree>& generators,
+                                  const std::vector<squarefree_detail::Support>* supports,
+                                  ring r, size_t budget,
+                                  const std::vector<int>& order, bool squarefreeCycle) {
+  using namespace squarefree_detail;
+  std::vector<Support> reorderedSupports;
+  std::vector<Degree> reorderedDegrees;
+  if (!order.empty()) {
+    if (supports || squarefreeCycle) {
+      reorderedSupports.reserve(order.size());
+      for (int i:order)
+        if (supports) reorderedSupports.push_back((*supports)[i]);
+        else reorderedSupports.push_back(supportOf(generators[i]));
+    } else {
+      reorderedDegrees.reserve(order.size());
+      for (int i:order) reorderedDegrees.push_back(generators[i]);
+    }
+  }
+  std::shared_ptr<PackedComplex> box(new PackedComplex(r,supports || !reorderedSupports.empty(),
+    supports ? "squarefree Lyubeznik bitmasks" : "Lyubeznik"));
+  LayerPacker emit(*box);
+  if (!reorderedSupports.empty() || supports)
+    squarefreeLyubeznik(reorderedSupports.empty()?*supports:reorderedSupports,
+                        order,r->N,r->cf,budget,emit);
+  else {
+    const auto& labels=reorderedDegrees.empty()?generators:reorderedDegrees;
+    const size_t faceWords=(generators.size()+63)/64;
+    if (generators.size()<=64)
+      nativeLyubeznik<Degree,std::uint64_t>(
+        labels,order,r->N,faceWords,r->cf,budget,emit);
+    else
+      nativeLyubeznik<Degree,Support>(
+        labels,order,r->N,faceWords,r->cf,budget,emit);
+  }
+  while (box->layers.size()>1 && box->layers.back().rank==0)
+    box->layers.pop_back();
+  return box;
+}
+
+static Box packedLyubeznik(const std::vector<Degree>& generators,
+                           const std::vector<squarefree_detail::Support>* supports,
+                           ring r, size_t budget) {
+  bool squarefreeCycle=false;
+  const auto order=cycleGeneratorOrder(generators,squarefreeCycle);
+  if (!order.empty()) {
+    try { return packedLyubeznikInOrder(generators,supports,r,budget,order,squarefreeCycle); }
+    catch (const LyubeznikBudgetExceeded&) {
+      // Fill-in depends on order. Retry the original order at the same budget.
+    }
+  }
+  return packedLyubeznikInOrder(generators,supports,r,budget,{},false);
+}
+
+static int linearQuotientVariable(const Degree& source,const Degree& target,int s) {
+  // The target exceeds the source precisely at s, and there by one.
+  // Those exponents cancel in x_s*source/target.
+  int variable=-1;
+  for(size_t v=0;v<source.size();++v) {
+    if(v==static_cast<size_t>(s) || source[v]==target[v]) continue;
+    if(variable>=0 || source[v]-target[v]!=1) return -1;
+    variable=static_cast<int>(v);
+  }
+  return variable;
 }
 
 static Box packRegular(const std::vector<Degree>& generators,
@@ -1699,8 +1643,10 @@ static Box packRegular(const std::vector<Degree>& generators,
   f.colonStarts.push_back(0);
   for(size_t j=0;j<f.generators;++j) {
     for(int variable:data.sets[j]) {
+      const int g=data.decomposition[j].find(variable)->second;
       f.colonVariables.push_back(variable);
-      f.decomposition.push_back(data.decomposition[j].find(variable)->second);
+      f.decomposition.push_back(g);
+      f.quotientVariables.push_back(linearQuotientVariable(generators[j],generators[g],variable));
     }
     f.colonStarts.push_back(f.colonVariables.size());
   }
@@ -1760,6 +1706,7 @@ struct FormulaTerm {
   size_t row;
   int sign;
   int removedVariable;
+  int factorVariable;
   size_t sourceGenerator;
   size_t targetGenerator;
   bool augmentation;
@@ -1801,7 +1748,7 @@ template<class Emit>
 static void regularBoundaryKnown(const RegularFormula& f,size_t p,size_t j,
                                  const size_t* sigma,size_t sigmaSize,Emit emit) {
   if(p==1) {
-    emit(FormulaTerm{0,1,-1,j,j,true});
+    emit(FormulaTerm{0,1,-1,-1,j,j,true});
     return;
   }
   const size_t k=p-1,n=f.colonSize(j);
@@ -1810,13 +1757,13 @@ static void regularBoundaryKnown(const RegularFormula& f,size_t p,size_t j,
     const int removed=f.colonVariables[aligned];
     const int sign=(h&1) ? -1 : 1;
     emit(FormulaTerm{f.offsets[p-1][j]+rankLexSkipping(f,n,sigma,sigmaSize,h),
-                     sign,removed,j,j,false});
+                     sign,removed,removed,j,j,false});
 
     const size_t g=static_cast<size_t>(f.decomposition[aligned]);
     size_t targetRank=0;
     if(targetFacetRank(f,j,g,sigma,sigmaSize,h,targetRank))
       emit(FormulaTerm{f.offsets[p-1][g]+targetRank,
-                       -sign,removed,j,g,false});
+                       -sign,removed,f.quotientVariables[aligned],j,g,false});
   }
 }
 
@@ -1858,10 +1805,6 @@ static void regularCells(const RegularFormula& f,size_t p,Emit emit) {
   }
 }
 
-static bool inputDivides(const Degree& a,const Degree& b) {
-  for(size_t k=0;k<a.size();++k) if(a[k]>b[k]) return false;
-  return true;
-}
 // A ring may admit 63-bit exponents in several variables.  Keep a two-word
 // sum so that degree ordering (and hence minimal-generator pruning) cannot
 // overflow even when the total degree exceeds a machine word.
@@ -1879,7 +1822,11 @@ static std::vector<Degree> readGenerators(ideal I,bool sf) {
      || !rHasGlobalOrdering(currRing) || nCoeff_is_Ring(currRing->cf)
      || rField_is_numeric(currRing))
     throw std::runtime_error("monres requires a commutative polynomial ring over an exact field with global ordering");
-  std::vector<Degree> input;
+  struct Generator {
+    std::pair<unsigned long long,unsigned long long> total;
+    Degree exponents;
+  };
+  std::vector<Generator> input;
   for(int j=0;j<IDELEMS(I);++j) {
     poly p=I->m[j]; if(p==NULL) continue;
     if(pNext(p)!=NULL || p_GetComp(p,currRing)!=0)
@@ -1889,19 +1836,25 @@ static std::vector<Degree> readGenerators(ideal I,bool sf) {
       d[v]=p_GetExp(p,v+1,currRing);
       if(sf && d[v]>1) throw std::runtime_error("squarefreeResolution requires squarefree monomial generators");
     }
-    input.push_back(std::move(d));
+    input.push_back(Generator{totalDegree(d),std::move(d)});
   }
   // Deterministic degree/lex order makes divisibility pruning independent of the
   // user's generator order and places likely rooting generators first.
-  std::sort(input.begin(),input.end(),[](const Degree& a,const Degree& b) {
-    const auto da=totalDegree(a), db=totalDegree(b);
-    return da!=db ? da<db : a>b;
+  std::sort(input.begin(),input.end(),[](const Generator& a,const Generator& b) {
+    return a.total!=b.total ? a.total<b.total : a.exponents>b.exponents;
   });
+  input.erase(std::unique(input.begin(),input.end(),[](const Generator& a,const Generator& b) {
+    return a.exponents==b.exponents;
+  }),input.end());
   std::vector<Degree> minimal;
-  for(auto& d:input) {
-    bool redundant=false;
-    for(const auto& a:minimal) if(inputDivides(a,d)) { redundant=true; break; }
-    if(!redundant) minimal.push_back(std::move(d));
+  size_t smallerCount=0;
+  for(size_t j=0;j<input.size();++j) {
+    if(j==0 || input[j].total!=input[j-1].total) smallerCount=minimal.size();
+    // Distinct monomials of equal total degree cannot divide one another.
+    const Degree& d=input[j].exponents;
+    if (std::none_of(minimal.begin(),minimal.begin()+smallerCount,
+                     [&](const Degree& a) { return divides(a,d); }))
+      minimal.push_back(std::move(input[j].exponents));
   }
   return minimal;
 }
@@ -1918,20 +1871,27 @@ static Box build(leftv args,bool sf) {
   }
   auto gens=readGenerators((ideal)args->Data(),sf);
   Complex c;
-  const char* method=sf?"support lattice":"Lyubeznik";
   if(gens.empty()) {
     c.resize(1); c[0].push_back(Cell{Degree(currRing->N,0),Column()});
-  } else {
-    regular_detail::Data regular;
-    if(regularQuotientData(gens,budget,regular))
-      return packRegular(gens,regular,currRing,sf);
-    if(sf) {
-      bool usedSupportLattice=true;
-      c=squarefree(gens,currRing->cf,budget,usedSupportLattice);
-      method=usedSupportLattice?"support lattice":"squarefree Lyubeznik bitmasks";
-    } else c=lyubeznik(gens,currRing->cf,budget);
+    return pack(c,currRing,sf,sf?"support lattice":"Lyubeznik");
   }
-  return pack(c,currRing,sf,method);
+  regular_detail::Data regular;
+  if(regularQuotientData(gens,budget,regular))
+    return packRegular(gens,regular,currRing,sf);
+  if(!sf) return packedLyubeznik(gens,NULL,currRing,budget);
+
+  using namespace squarefree_detail;
+  std::vector<Support> supports;
+  supports.reserve(gens.size());
+  for (const Degree& generator:gens) supports.push_back(supportOf(generator));
+  if (gens.size()>1 && preferLyubeznik(supports)) {
+    try { return packedLyubeznik(gens,&supports,currRing,budget); }
+    catch (const LyubeznikBudgetExceeded&) {
+      // Discard the partial box and try the support lattice within the budget.
+    }
+  }
+  c=supportResolution(gens,supports,currRing->cf,budget);
+  return pack(c,currRing,true,"support lattice");
 }
 static const PackedComplex& getBox(leftv a) {
   if(!a || a->Typ()!=boxType || a->Data()==NULL || !*(Box*)a->Data())
@@ -1946,42 +1906,36 @@ static size_t getLevel(const PackedComplex& b,leftv a,bool allowZero=false) {
     throw std::runtime_error("homological degree outside the monres object");
   return (size_t)(long)a->Data();
 }
+static void setSupportWord(poly result,size_t word,uint64_t bits,ring r) {
+  size_t bit;
+  while(squarefree_detail::NativeMaskOps<uint64_t>::popFirst(bits,bit))
+    p_SetExp(result,word*64+bit+1,1,r);
+}
+
 static poly formulaEntry(const PackedComplex& b,const FormulaTerm& term,
                          bool vectorEntry) {
   const RegularFormula& f=*b.regular;
   poly result=p_NSet(n_Init(term.sign,b.owner->cf),b.owner);
-  if(f.squarefree) {
+  if(term.factorVariable>=0) {
+    p_SetExp(result,term.factorVariable+1,1,b.owner);
+  } else if(f.squarefree) {
     const size_t words=f.words();
     for(size_t w=0;w<words;++w) {
       uint64_t bits=0;
       if(term.augmentation)
         bits=f.generatorSupports[term.sourceGenerator*words+w];
-      else if(term.sourceGenerator==term.targetGenerator) {
-        if(static_cast<size_t>(term.removedVariable/64)==w)
-          bits=uint64_t(1)<<(term.removedVariable%64);
-      } else {
+      else {
         bits=f.generatorSupports[term.sourceGenerator*words+w];
         if(static_cast<size_t>(term.removedVariable/64)==w)
           bits|=uint64_t(1)<<(term.removedVariable%64);
         bits&=~f.generatorSupports[term.targetGenerator*words+w];
       }
-      while(bits) {
-#if defined(__GNUC__) || defined(__clang__)
-        const unsigned bit=static_cast<unsigned>(__builtin_ctzll(bits));
-#else
-        unsigned bit=0; while(((bits>>bit)&1)==0) ++bit;
-#endif
-        const size_t variable=w*64+bit;
-        if(variable<f.variables) p_SetExp(result,variable+1,1,b.owner);
-        bits&=bits-1;
-      }
+      setSupportWord(result,w,bits,b.owner);
     }
   } else {
     for(size_t v=0;v<f.variables;++v) {
       long exponent=0;
       if(term.augmentation) exponent=f.generatorExponent(term.sourceGenerator,v);
-      else if(term.sourceGenerator==term.targetGenerator)
-        exponent=(v==static_cast<size_t>(term.removedVariable));
       else {
         const long source=f.generatorExponent(term.sourceGenerator,v);
         const long target=f.generatorExponent(term.targetGenerator,v);
@@ -2003,8 +1957,16 @@ static poly entry(const PackedComplex& b,size_t p,size_t col,size_t k,bool vecto
   const PackedLayer& l=b.layers[p];
   const int row=l.rows[k];
   poly t=p_NSet(packedCoefficient(l,k,b.owner->cf),b.owner);
-  for(int v=0;v<b.owner->N;++v)
-    p_SetExp(t,v+1,b.exponent(p,col,v)-b.exponent(p-1,row,v),b.owner);
+  if(b.squarefree) {
+    const size_t words=(static_cast<size_t>(b.owner->N)+63)/64;
+    for(size_t w=0;w<words;++w) {
+      const uint64_t bits=l.supports[col*words+w] & ~b.layers[p-1].supports[row*words+w];
+      setSupportWord(t,w,bits,b.owner);
+    }
+  } else {
+    for(int v=0;v<b.owner->N;++v)
+      p_SetExp(t,v+1,b.exponent(p,col,v)-b.exponent(p-1,row,v),b.owner);
+  }
   if(vectorEntry) p_SetComp(t,row+1,b.owner);
   p_Setm(t,b.owner); return t;
 }
@@ -2040,9 +2002,14 @@ static syStrategy explicitResolution(const PackedComplex& b) {
   result->length=std::max(size_t(1),maps)+1;
   result->list_length=result->length;
   result->minres=(resolvente)omAlloc0((result->length+1)*sizeof(ideal));
-  if(maps==0) result->minres[0]=idInit(1,1);
-  else for(size_t p=1;p<=maps;++p) result->minres[p-1]=expandLayer(b,p,p==1);
-  result->minres[result->length-1]=idInit(1,maps?b.layers.back().rank:1);
+  try {
+    if(maps==0) result->minres[0]=idInit(1,1);
+    else for(size_t p=1;p<=maps;++p) result->minres[p-1]=expandLayer(b,p,p==1);
+    result->minres[result->length-1]=idInit(1,maps?b.layers.back().rank:1);
+  } catch(...) {
+    syKillComputation(result,b.owner);
+    throw;
+  }
   return result;
 }
 static BOOLEAN report(const std::exception& e) { Werror("monres: %s",e.what()); return TRUE; }
