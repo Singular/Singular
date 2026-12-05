@@ -58,6 +58,14 @@ jobs:
           fi
 
       - run: ./autogen.sh
+      - name: Compile the interpreter scanner with xalloc
+        if: runner.os == 'Linux' && matrix.configflags == ''
+        run: |
+          mkdir "$RUNNER_TEMP/singular-xalloc"
+          cd "$RUNNER_TEMP/singular-xalloc"
+          "$GITHUB_WORKSPACE/configure" --disable-omalloc
+          make -C factory factory.h factoryconf.h
+          make -C Singular libSingular_la-scanner.lo
       - run: ./configure --prefix=$prefix --enable-gfanlib ${{ matrix.configflags }}
       - run: make -j3
       - run: make check

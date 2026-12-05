@@ -13,8 +13,43 @@ LONG_LIST = ",".join(["a"] * 64)
 BLOCK_COMMENT = "a" * 240
 LONG_BODY_COMMENT = "a" * 8192
 
+MULTILINE_ASSIGNMENTS = "int a=1;int b=2;list l;\n" + "l=(\na,\nb\n);\n" * 100000
+MULTILINE_LISTS = MULTILINE_ASSIGNMENTS + "print(l[2]);quit;\n"
+ARROW_FREE_LISTS = "// key => value\n" + MULTILINE_LISTS
+
 CASES = {
     # Existing spielwiese syntax.  These are the primary non-regression cases.
+    "multiline_no_arrow": ("ordinary multiline lists", ARROW_FREE_LISTS),
+    "multiline_arrow_comment": ("ordinary lists after an arrow in a comment",
+                                "// key -> value\n" + MULTILINE_LISTS),
+    "multiline_lambda_example_comment": ("ordinary lists after a commented lambda example",
+                                         "// example (x) -> { return(x); }\n" + MULTILINE_LISTS),
+    "multiline_htable": ("ordinary lists after a hash-table entry",
+                         'htable h=htable("key"->1);\n' + MULTILINE_LISTS),
+    "multiline_limit_no_arrow": ("ordinary lists in an 8 MiB file",
+                                 ARROW_FREE_LISTS.ljust(8 * 1024 * 1024)),
+    "multiline_large_no_arrow": ("same program in an 8 MiB + 1 byte file",
+                                 ARROW_FREE_LISTS.ljust(8 * 1024 * 1024 + 1)),
+    "group_comment_arrow": ("grouped addition with an arrow inside a block comment",
+                            "int s;for(int i=0;i<180000;i++){s=(i/*" + "a" * 118 + "->"
+                            + "b" * 120 + "*/+1);}print(s);quit;\n"),
+    "group_comment_lambda_example": (
+        "grouped addition with a complete lambda example inside a block comment",
+        "int s;for(int i=0;i<180000;i++){s=(i/*" + "a" * 110
+        + " (x) -> {return(x);} " + "b" * 110 + "*/+1);}print(s);quit;\n",
+    ),
+    "proc0_600k": (
+        "600,000 empty calls to the named procedure id",
+        "proc id(){return(1);};int s;for(int i=0;i<600000;i++){s=id();}s;quit;\n",
+    ),
+    "proc_def_used_150k": (
+        "150,000 calls to id returning its def argument",
+        "proc id(def x){return(x);};int s;for(int i=0;i<150000;i++){s=id(i);}s;quit;\n",
+    ),
+    "proc2_int_used_600k": (
+        "600,000 calls to id adding two int arguments",
+        "proc id(int x,int y){return(x+y);};int s;for(int i=0;i<600000;i++){s=id(i,i);}s;quit;\n",
+    ),
     "plain_loop": (
         "existing syntax: assignment in a tight loop",
         "int s;for(int i=0;i<1500000;i++){s=i;}s;quit;\n",
@@ -112,6 +147,11 @@ CASES = {
         "existing syntax: legacy lambda construction and destruction",
         "for(int i=0;i<700000;i++){proc f=x->{x+1};kill f;}quit;\n",
     ),
+    "legacy_lambda_longbody_create_kill": (
+        "legacy lambda construction with an 8 KiB comment, for PR builds",
+        "for(int i=0;i<10000;i++){proc f=x->{/*" + LONG_BODY_COMMENT
+        + "*/x+1};kill f;}quit;\n",
+    ),
     "cyclic6_x20": (
         "existing syntax: repeated cyclic(6) Groebner basis computation",
         "LIB \"polylib.lib\";\nring r=0,(x1,x2,x3,x4,x5,x6),dp;\n"
@@ -119,6 +159,10 @@ CASES = {
         "for(int j=0;j<20;j++){G=std(I);}\nsize(G);\nquit;\n",
     ),
     # New parameter-list lambda syntax.  spielwiese has no reference value.
+    "new_lambda_after_lists": (
+        "100,000 ordinary multiline lists followed by a typed lambda",
+        MULTILINE_ASSIGNMENTS + "proc f=(int x)->{return(x+1);};print(f(l[2]));quit;\n",
+    ),
     "new_lambda_empty_calls": (
         "new syntax: zero-argument lambda calls",
         "proc f=()->{return(1);};int s;for(int i=0;i<250000;i++){s=f();}"

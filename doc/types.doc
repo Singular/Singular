@@ -4040,6 +4040,10 @@ In the second form, the lambda takes the arguments described by
 declaration (@pxref{Parameter list}): a comma-separated list of arguments
 with optional type keywords, e.g.@: @code{int a, list l}. Arguments
 declared with a type are checked at call time. The list may be empty.
+On a terminal or pipe, a computed name or an indexed name in an untyped
+parameter can also start an ordinary expression. If this occurs before a
+typed parameter, keep the rest of the header through @code{@{} on the same
+logical line. Use a trailing backslash to continue it on the next line.
 Unlike the first form, the body must use an explicit @code{return}
 (@pxref{return}) to produce a result.
 @item Example:

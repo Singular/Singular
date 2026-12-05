@@ -5,117 +5,112 @@
  * as the original implementation, keeping ordinary scanner layout stable.
  */
 
-struct yyLambdaArrowScanState
+/* A possible typed lambda always contains a logical ") -> {". Use the
+   vectorized byte search on ordinary loop bodies. Only ambiguous bodies need
+   the suffix recognizer, which also handles backslash-newline continuations. */
+static BOOLEAN yyLambdaBufferMayHaveArrow()
 {
-  unsigned char stage;
-  unsigned char continuation_state;
-};
-
-/* Limit speculative whole-source scans.  Small scripts and repeatedly parsed
-   loop bodies benefit from an exact answer; large sources retain the regular
-   local checks instead of paying an unbounded first-parenthesis cost. */
-static const long yyLambdaFileArrowScanLimit=8L*1024L*1024L;
-static const size_t yyLambdaBufferArrowScanLimit=1024UL*1024UL;
-
-static inline BOOLEAN
-yyLambdaArrowScanBytes(yyLambdaArrowScanState *state,
-                       const unsigned char *bytes, const size_t count)
-{
-  (void)state;
-  const unsigned char *cursor=bytes;
-  const unsigned char *end=bytes+count;
-  while (cursor<end)
-  {
-    const unsigned char *arrow=(const unsigned char *)
-      memchr(cursor,'>',(size_t)(end-cursor));
-    if (arrow==NULL) return FALSE;
-
-    /* A real lambda always contains a logical ->.  Treat a chunk boundary or
-       a line boundary before '>' as a conservative match because feReadLine
-       removes backslash-newline continuations.  False positives merely retain
-       the full local probe; false negatives would be unsafe. */
-    if ((arrow==bytes) || (arrow[-1]=='-') ||
-        (arrow[-1]=='\n') || (arrow[-1]=='\r'))
-      return TRUE;
-    cursor=arrow+1;
-  }
-  return FALSE;
-}
-
-static BOOLEAN yyLambdaRememberArrowState(const BOOLEAN may_have_arrow)
-{
-  currentVoice->lambda_arrow_state=
-    may_have_arrow ? yyLambdaArrowMaybe : yyLambdaArrowNo;
-  return may_have_arrow;
-}
-
-/* A source with no logical arrow cannot contain either lambda spelling.
-   Remember that fact for regular files and for loop bodies, which Singular
-   rewinds and parses many times.  One-shot procedure buffers keep the local
-   checks so entering a procedure does not allocate a cache record. */
-static BOOLEAN yyLambdaCurrentSourceMayHaveArrowSlow() YY_LAMBDA_COLD;
-static BOOLEAN yyLambdaCurrentSourceMayHaveArrowSlow()
-{
+  static const size_t limit=1024UL*1024UL;
   if (currentVoice->lambda_arrow_state!=yyLambdaArrowUnknown)
     return currentVoice->lambda_arrow_state==yyLambdaArrowMaybe;
-
-  yyLambdaArrowScanState scan={0};
-  if (currentVoice->sw==BI_buffer)
+  const char *text=currentVoice->buffer;
+  if (text==NULL) return TRUE;
+  const char *end=(const char *)memchr(text,'\0',limit);
+  BOOLEAN maybe=(end==NULL);
+  if (!maybe && memchr(text,'>',(size_t)(end-text))!=NULL)
   {
-    if (currentVoice->buffer==NULL) return TRUE;
-    const unsigned char *bytes=
-      (const unsigned char *)currentVoice->buffer;
-    const unsigned char *terminator=(const unsigned char *)
-      memchr(bytes,'\0',yyLambdaBufferArrowScanLimit);
-    const size_t count=(terminator==NULL)
-                       ? yyLambdaBufferArrowScanLimit
-                       : (size_t)(terminator-bytes);
-    if (yyLambdaArrowScanBytes(&scan,bytes,count))
-      return yyLambdaRememberArrowState(TRUE);
-    return yyLambdaRememberArrowState(
-      (count==yyLambdaBufferArrowScanLimit));
+    unsigned int stage=0;
+    for (const char *p=text;p<end;p++)
+    {
+      const char c=*p;
+      if ((c=='\\') && (p+1<end))
+      {
+        if (p[1]=='\n') { p++; continue; }
+        if ((p[1]=='\r')&&(p+2<end)&&(p[2]=='\n')) { p+=2; continue; }
+      }
+      if ((stage==1 || stage==3) &&
+          (c==' ' || c=='\t' || c=='\r' || c=='\n')) continue;
+      if ((stage==1)&&(c=='-')) stage=2;
+      else if ((stage==2)&&(c=='>')) stage=3;
+      else if ((stage==3)&&(c=='{')) { maybe=TRUE; break; }
+      else stage=(c==')') ? 1 : 0;
+    }
   }
-
-  if ((currentVoice->sw!=BI_file)||(currentVoice->files==NULL)||
-      (currentVoice->ftellptr<=0))
-    return TRUE;
-
-  FILE *file=currentVoice->files;
-  const int saved_errno=errno;
-  const long saved_position=ftell(file);
-  if (feof(file)||ferror(file)||(saved_position<0))
-  {
-    errno=saved_errno;
-    return TRUE;
-  }
-
-  /* Checking the size avoids reading a large file merely to optimize it. */
-  if (fseek(file,0,SEEK_END)!=0)
-  {
-    fseek(file,saved_position,SEEK_SET);
-    errno=saved_errno;
-    return TRUE;
-  }
-  const long file_size=ftell(file);
-  if ((file_size<0)||(file_size>yyLambdaFileArrowScanLimit) ||
-      (fseek(file,0,SEEK_SET)!=0))
-  {
-    const BOOLEAN restored=(fseek(file,saved_position,SEEK_SET)==0);
-    errno=saved_errno;
-    return restored ? yyLambdaRememberArrowState(TRUE) : TRUE;
-  }
-
-  BOOLEAN may_have_arrow=FALSE;
-  unsigned char bytes[8192];
-  size_t count;
-  while ((!may_have_arrow)&&((count=fread(bytes,1,sizeof(bytes),file))>0))
-    may_have_arrow=yyLambdaArrowScanBytes(&scan,bytes,count);
-  const BOOLEAN scan_ok=!ferror(file);
-  const BOOLEAN restored=(fseek(file,saved_position,SEEK_SET)==0);
-  errno=saved_errno;
-  if ((!scan_ok)||(!restored)) return TRUE;
-  return yyLambdaRememberArrowState(may_have_arrow);
+  currentVoice->lambda_arrow_state=maybe ? yyLambdaArrowMaybe : yyLambdaArrowNo;
+  return maybe;
 }
+
+/* The scanner may be one logical line ahead of the parser. Keep raw lookahead
+   separate from the voice input buffer so a probe cannot echo or consume
+   subsequent lines. A new voice starts in yyLambdaArrowUnknown, even when
+   the allocator reuses an address. */
+struct yyLambdaFileWindow
+{
+  Voice *voice;
+  long start;
+  size_t count;
+  size_t ordinary_begin;
+  size_t ordinary_end;
+  size_t ordinary_scanned;
+  BOOLEAN ordinary_verified;
+  size_t after_last_arrow;
+  BOOLEAN eof;
+  unsigned char data[65536];
+};
+static yyLambdaFileWindow yyLambdaWindow={0};
+
+static BOOLEAN yyLambdaFillWindow(const long offset) YY_LAMBDA_COLD;
+static BOOLEAN yyLambdaFillWindow(const long offset)
+{
+  FILE *fp=currentVoice->files;
+  if ((fp==NULL)||(offset<=0)||feof(fp)||ferror(fp)) return FALSE;
+  const int saved_errno=errno;
+  const long saved=ftell(fp);
+  if ((saved<0)||((saved!=offset)&&(fseek(fp,offset,SEEK_SET)!=0)))
+  {
+    errno=saved_errno;
+    return FALSE;
+  }
+  yyLambdaFileWindow &w=yyLambdaWindow;
+  w.voice=NULL;
+  const size_t n=fread(w.data,1,sizeof(w.data),fp);
+  const BOOLEAN good=!ferror(fp);
+  const BOOLEAN eof=feof(fp);
+  if (!good) clearerr(fp);
+  const BOOLEAN restored=(fseek(fp,saved,SEEK_SET)==0);
+  errno=saved_errno;
+  if (!good||!restored) return FALSE;
+  w.voice=currentVoice;
+  w.start=offset;
+  w.count=n;
+  w.eof=eof;
+  w.ordinary_begin=w.ordinary_end=w.ordinary_scanned=0;
+  w.ordinary_verified=FALSE;
+  w.after_last_arrow=0;
+  if (eof && memchr(w.data,'>',n)!=NULL)
+  {
+    size_t i=n;
+    while (w.data[i-1]!='>') i--;
+    w.after_last_arrow=i;
+  }
+  return TRUE;
+}
+
+static BOOLEAN yyLambdaHasWindow(const long offset)
+{
+  const yyLambdaFileWindow &w=yyLambdaWindow;
+  if ((w.voice!=currentVoice)||(offset<w.start)) return FALSE;
+  const unsigned long distance=(unsigned long)(offset-w.start);
+  return (distance<w.count) || (w.eof && (distance==w.count));
+}
+
+/* Before a semicolon, a header needs an arrow or an opening delimiter that
+   could hide the semicolon inside a literal, computed name or comment. */
+static BOOLEAN yyLambdaSpecialByte(const int c)
+{
+  return (c=='>')||(c=='/')||(c=='"')||(c=='`')||(c=='#');
+}
+
 
 static const char *yyLambdaVoiceSuffix() YY_LAMBDA_OUTLINE;
 static const char *yyLambdaVoiceSuffix()
@@ -132,13 +127,6 @@ static const char *yyLambdaVoiceSuffix()
 static BOOLEAN yyLambdaAsciiWhitespace(const int c)
 {
   return (c==' ') || (c=='\t') || (c=='\r') || (c=='\n');
-}
-
-static const char *yyLambdaFindByte(const char *pos, const char *end,
-                                    const char needle)
-{
-  while ((pos<end)&&(*pos!=needle)) pos++;
-  return (pos<end) ? pos : NULL;
 }
 
 enum yyLambdaSuffixResult
@@ -213,6 +201,7 @@ enum yyLambdaFormalContext
 {
   yyLambdaFormalTop,
   yyLambdaFormalDimension,
+  yyLambdaFormalIndex,
   yyLambdaFormalBacktick
 };
 
@@ -236,6 +225,13 @@ enum yyLambdaFormalPhase
   yyLambdaFormalAfterName
 };
 
+enum yyLambdaStreamPrefix
+{
+  yyLambdaPlainPrefix,
+  yyLambdaEffectfulPrefix,
+  yyLambdaTypedPrefix
+};
+
 struct yyLambdaFormalState
 {
   int context;
@@ -253,6 +249,7 @@ struct yyLambdaFormalState
   BOOLEAN word_is_alias;
   BOOLEAN escaped;
   BOOLEAN backtick_is_atom;
+  yyLambdaStreamPrefix stream_prefix;
 };
 
 static BOOLEAN yyLambdaIdentifierStart(const int c)
@@ -315,6 +312,9 @@ static BOOLEAN yyLambdaFormalAtom(yyLambdaFormalState *state,
       return TRUE;
     case yyLambdaFormalAfterFirstAtom:
       if (state->last_atom_is_qualified) return FALSE;
+      // Adjacent type and name atoms cannot form a legacy expression.
+      if (state->stream_prefix==yyLambdaPlainPrefix)
+        state->stream_prefix=yyLambdaTypedPrefix;
       state->phase=state->first_is_alias
                    ? yyLambdaFormalAfterAliasType
                    : yyLambdaFormalAfterName;
@@ -447,7 +447,7 @@ yyLambdaFormalFeed(yyLambdaFormalState *state, int c)
       return yyLambdaFormalContinue;
     }
 
-    if (state->context==yyLambdaFormalDimension)
+    if ((state->context==yyLambdaFormalDimension)||(state->context==yyLambdaFormalIndex))
     {
       if (c=='"')
       {
@@ -458,7 +458,7 @@ yyLambdaFormalFeed(yyLambdaFormalState *state, int c)
       else if (c=='#') state->lex_state=yyLambdaFormalHash;
       else if (c=='`')
       {
-        state->return_context=yyLambdaFormalDimension;
+        state->return_context=state->context;
         state->context=yyLambdaFormalBacktick;
         state->backtick_is_atom=FALSE;
       }
@@ -468,15 +468,21 @@ yyLambdaFormalFeed(yyLambdaFormalState *state, int c)
       {
         if (state->round_depth==0) return yyLambdaFormalReject;
         state->round_depth--;
+        if ((state->context==yyLambdaFormalIndex)&&(state->round_depth==0))
+        {
+          if (state->square_depth!=0) return yyLambdaFormalReject;
+          state->context=yyLambdaFormalTop;
+        }
       }
       else if (c=='[') state->square_depth++;
       else if (c==']')
       {
         if ((state->square_depth==0) ||
-            ((state->square_depth==1)&&(state->round_depth!=0)))
+            ((state->context==yyLambdaFormalDimension) &&
+             (state->square_depth==1)&&(state->round_depth!=0)))
           return yyLambdaFormalReject;
         state->square_depth--;
-        if (state->square_depth==0)
+        if ((state->context==yyLambdaFormalDimension)&&(state->square_depth==0))
           state->context=yyLambdaFormalTop;
       }
       return yyLambdaFormalContinue;
@@ -497,6 +503,10 @@ yyLambdaFormalFeed(yyLambdaFormalState *state, int c)
       state->return_context=yyLambdaFormalTop;
       state->context=yyLambdaFormalBacktick;
       state->backtick_is_atom=TRUE;
+      if (state->stream_prefix==yyLambdaPlainPrefix)
+        state->stream_prefix=(!state->qualifier_rhs &&
+                              (state->phase==yyLambdaFormalAfterFirstAtom))
+                             ? yyLambdaTypedPrefix : yyLambdaEffectfulPrefix;
       return yyLambdaFormalContinue;
     }
     if (c=='/')
@@ -530,10 +540,24 @@ yyLambdaFormalFeed(yyLambdaFormalState *state, int c)
       state->dimension_seen=FALSE;
       return yyLambdaFormalContinue;
     }
+    if (c=='(')
+    {
+      if ((state->phase!=yyLambdaFormalAfterName) &&
+          ((state->phase!=yyLambdaFormalAfterFirstAtom)||state->first_is_alias))
+        return yyLambdaFormalReject;
+      if (state->stream_prefix==yyLambdaPlainPrefix)
+        state->stream_prefix=yyLambdaEffectfulPrefix;
+      state->context=yyLambdaFormalIndex;
+      state->round_depth=1;
+      state->square_depth=0;
+      return yyLambdaFormalContinue;
+    }
     if (c=='[')
     {
       if (state->phase!=yyLambdaFormalAfterName)
         return yyLambdaFormalReject;
+      if (state->stream_prefix==yyLambdaPlainPrefix)
+        state->stream_prefix=yyLambdaEffectfulPrefix;
       state->context=yyLambdaFormalDimension;
       state->round_depth=0;
       state->square_depth=1;

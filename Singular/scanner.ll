@@ -37,17 +37,10 @@ extern int inerror;
 #endif
 #define YY_LAMBDA_COLD YY_LAMBDA_OUTLINE
 #define YY_LAMBDA_NOINLINE YY_LAMBDA_OUTLINE
-#if defined(__GNUC__) && !defined(__clang__)
-#define YY_LAMBDA_NO_PATTERN \
-  __attribute__((optimize("no-tree-loop-distribute-patterns")))
-#else
-#define YY_LAMBDA_NO_PATTERN
-#endif
 #else
 #define YY_LAMBDA_OUTLINE
 #define YY_LAMBDA_COLD
 #define YY_LAMBDA_NOINLINE
-#define YY_LAMBDA_NO_PATTERN
 #endif
 
 enum yyLambdaProbeResult
@@ -67,17 +60,14 @@ static int yyLambdaInput() YY_LAMBDA_OUTLINE;
 static void yyLambdaRewind() YY_LAMBDA_OUTLINE;
 static void yyLambdaLeaveOpeningBrace() YY_LAMBDA_OUTLINE;
 static void yyLambdaCaptureBegin() YY_LAMBDA_OUTLINE;
-static int yyLambdaCaptureInput() YY_LAMBDA_OUTLINE;
+struct yyLambdaFormalState;
+static int yyLambdaCaptureInput(const yyLambdaFormalState *formal) YY_LAMBDA_OUTLINE;
 static void yyLambdaCaptureDiscard() YY_LAMBDA_OUTLINE;
 static void yyLambdaCaptureReplay() YY_LAMBDA_OUTLINE;
 static int yyLambdaTrackedInput() YY_LAMBDA_COLD;
 static void yyLambdaSkipBlockComment() YY_LAMBDA_COLD;
 static void yyLambdaErrorUserAction() YY_LAMBDA_COLD;
 static void yyLambdaReplayDiscardAll() YY_LAMBDA_OUTLINE;
-static const char *yyLambdaFindByte(const char *pos, const char *end,
-                                    char needle)
-  YY_LAMBDA_OUTLINE YY_LAMBDA_NO_PATTERN;
-
 struct yyLambdaReplayState;
 static yyLambdaReplayState *yyLambdaReplays=NULL;
 
@@ -108,6 +98,9 @@ void yyLambdaReplayFinishInput() YY_LAMBDA_COLD;
    procedure needs no global-cache maintenance. */
 #define YY_LAMBDA_FAST_ORDINARY_PAREN() \
   do { \
+    if (LIKELY((currentVoice!=NULL) && \
+               (currentVoice->lambda_arrow_state==yyLambdaArrowNo))) \
+      return '('; \
     if (LIKELY(yy_hold_char=='(')) \
       return '('; \
     if (yytext_ptr>yy_current_buffer->yy_ch_buf) \
@@ -115,17 +108,9 @@ void yyLambdaReplayFinishInput() YY_LAMBDA_COLD;
       const unsigned int previous=(unsigned char)yytext_ptr[-1]; \
       const unsigned int folded=previous | 0x20U; \
       if (LIKELY(((folded-(unsigned int)'a')<=25U) || \
-                 ((previous-(unsigned int)'0')<=9U) || \
-                 (previous==(unsigned int)'@') || \
-                 (previous==(unsigned int)'\'') || \
-                 (previous==(unsigned int)'_') || \
-                 (previous==(unsigned int)')') || \
-                 (previous==(unsigned int)']'))) \
+                 ((previous-(unsigned int)'0')<=9U))) \
         return '('; \
     } \
-    if (LIKELY((currentVoice!=NULL) && \
-               (currentVoice->lambda_arrow_state==yyLambdaArrowNo))) \
-      return '('; \
   } while (0)
 
 
@@ -429,9 +414,11 @@ newline                  {
                              rc = IsCmd((char *)yytext,lvalp->i);
                              if (rc) return rc;
                            }
+#ifdef HAVE_OMALLOC
                            if (UNLIKELY(yyleng>=OM_MAX_BLOCK_SIZE))
                              lvalp->name=iiDupIdentifier((char *)yytext);
                            else
+#endif
                              lvalp->name=omStrDup((char *)yytext);
                            return UNKNOWN_IDENT;
                          }

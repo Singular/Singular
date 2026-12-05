@@ -5,6 +5,80 @@
  * position as the original implementation.
  */
 
+/* File refills do not follow Flex token boundaries. Check the bytes Flex
+   already has and the unconsumed part of the current logical line as well. */
+static BOOLEAN yyLambdaBufferedCandidate(const BOOLEAN arrows_only)
+{
+  const char *p=yy_c_buf_p;
+  const char *end=&yy_current_buffer->yy_ch_buf[yy_n_chars];
+  if (p<end)
+  {
+    if (arrows_only)
+    {
+      if ((yy_hold_char=='>') || (memchr(p+1,'>',(size_t)(end-p-1))!=NULL))
+        return TRUE;
+    }
+    else
+    {
+      if (yyLambdaSpecialByte((unsigned char)yy_hold_char)) return TRUE;
+      while (++p<end) if (yyLambdaSpecialByte((unsigned char)*p)) return TRUE;
+    }
+  }
+  const char *voice=yyLambdaVoiceSuffix();
+  if (voice==NULL) return FALSE;
+  if (arrows_only) return strchr(voice,'>')!=NULL;
+  return strpbrk(voice,">/\"`#")!=NULL;
+}
+
+static BOOLEAN yyLambdaFileMayHaveArrow() YY_LAMBDA_COLD;
+static BOOLEAN yyLambdaFileMayHaveArrow()
+{
+  const long offset=currentVoice->ftellptr;
+  if (offset<=0) return TRUE;
+  yyLambdaFileWindow &w=yyLambdaWindow;
+  if (currentVoice->lambda_arrow_state==yyLambdaArrowUnknown)
+  {
+    w.voice=NULL;
+    currentVoice->lambda_arrow_state=yyLambdaArrowMaybe;
+  }
+  if (!yyLambdaHasWindow(offset) && !yyLambdaFillWindow(offset)) return TRUE;
+  const size_t pos=(size_t)(offset-w.start);
+  if (w.eof && (pos>=w.after_last_arrow))
+  {
+    if (yyLambdaBufferedCandidate(TRUE)) return TRUE;
+    currentVoice->lambda_arrow_state=yyLambdaArrowNo;
+    return FALSE;
+  }
+
+  /* Certify as many adjacent ordinary statements as possible with one scan.
+     A header crossing the window, or entering a comment/string, always gets
+     the full probe. This bounds up-front I/O independently of file size. */
+  if ((pos<w.ordinary_begin)||(pos>=w.ordinary_scanned))
+  {
+    w.ordinary_begin=w.ordinary_end=pos;
+    w.ordinary_verified=FALSE;
+    w.ordinary_scanned=w.count;
+    for (size_t i=pos;i<w.count;i++)
+    {
+      const int c=w.data[i];
+      if (yyLambdaSpecialByte(c)) { w.ordinary_scanned=i+1; break; }
+      if (c==';') w.ordinary_end=i+1;
+    }
+  }
+  if (pos>=w.ordinary_end) return TRUE;
+  if (!w.ordinary_verified)
+  {
+    if (yyLambdaBufferedCandidate(FALSE)) return TRUE;
+    /* This opening and all input through ordinary_end are now known to
+       contain no arrow or protected text. Later openings inside the same
+       interval can return immediately. */
+    w.ordinary_begin=pos;
+    w.ordinary_verified=TRUE;
+  }
+  return FALSE;
+}
+
+
 static int
 yyLambdaOpeningParenToken(YYSTYPE *lvalp)
 {
@@ -19,19 +93,34 @@ yyLambdaOpeningParenToken(YYSTYPE *lvalp)
       return '(';
   }
 
-  /* Classify reusable sources before doing token-local lookahead.  This pays
-     once for an arrow-free file or loop body and makes every later opening
-     parenthesis take the one-check path in the scanner action. */
-  if ((yy_current_buffer->yy_fill_buffer!=0) &&
-      (currentVoice!=NULL) &&
-      ((currentVoice->sw==BI_file) ||
-       ((currentVoice->sw==BI_buffer) &&
-        (currentVoice->typ==BT_break))) &&
-      !yyLambdaCurrentSourceMayHaveArrowSlow())
-    return '(';
+  if ((yy_current_buffer->yy_fill_buffer!=0) && (currentVoice!=NULL))
+  {
+    if ((currentVoice->sw==BI_file) && !yyLambdaFileMayHaveArrow()) return '(';
+    if ((currentVoice->sw==BI_buffer) && (currentVoice->typ==BT_break) &&
+        !yyLambdaBufferMayHaveArrow()) return '(';
+  }
 
   const int lambda_token=yyLambdaParamToken(lvalp);
   return (lambda_token!=0) ? lambda_token : '(';
+}
+
+/* A loop body is immutable across iterations. Flex can split a block
+   comment at a ')' or ';' inside it. If its pending bytes match the source,
+   inspect the complete comment there before starting the formal parser. */
+static BOOLEAN yyLambdaCommentBeforeOperator(const char *comment, const char *end)
+{
+  if ((currentVoice==NULL)||(currentVoice->sw!=BI_buffer)||
+      (currentVoice->typ!=BT_break)||(yy_current_buffer->yy_fill_buffer==0))
+    return FALSE;
+  const char *suffix=yyLambdaVoiceSuffix();
+  const size_t count=(size_t)(end-comment);
+  if ((suffix==NULL)||((size_t)currentVoice->fptr<count)||
+      (memcmp(suffix-count,comment,count)!=0)) return FALSE;
+  const char *close=strstr(suffix-count+2,"*/");
+  if (close==NULL) return FALSE;
+  const char *next=close+2;
+  while (yyLambdaAsciiWhitespace((unsigned char)*next)) next++;
+  return (*next!='\0') && (strchr("+-*%^&|=<>!",*next)!=NULL);
 }
 
 static int
@@ -91,7 +180,7 @@ yyLambdaParamToken(YYSTYPE *lvalp)
     else if (!yyLambdaIdentifierChar(second) &&
              !yyLambdaAsciiWhitespace(second) &&
              (second!=',') && (second!=':') &&
-             (second!='[') &&
+             (second!='[') && (second!='(') &&
              (second!='`') && (second!='#') &&
              (second!='/'))
       return 0;
@@ -115,6 +204,9 @@ yyLambdaParamToken(YYSTYPE *lvalp)
       const char next=*identifier;
       if (next=='/')
       {
+        if ((identifier+1<probe_end) && (identifier[1]=='*') &&
+            yyLambdaCommentBeforeOperator(identifier,probe_end))
+          return 0;
         if ((identifier+1<probe_end) &&
             (identifier[1]!='/') &&
             (identifier[1]!='*'))
@@ -127,7 +219,7 @@ yyLambdaParamToken(YYSTYPE *lvalp)
           return 0;
       }
       else if ((next!=',') && (next!='`') &&
-               (next!='#') && (next!='[') &&
+               (next!='#') && (next!='[') && (next!='(') &&
                !yyLambdaIdentifierStart(next))
         return 0;
     }
@@ -313,7 +405,7 @@ yyLambdaParamToken(YYSTYPE *lvalp)
      flex preserves the speculative bytes. */
   while (formal_result==yyLambdaFormalContinue)
   {
-    c=capture ? yyLambdaCaptureInput()
+    c=capture ? yyLambdaCaptureInput(&formal)
               : yyLambdaInput();
     if (c==EOF) break;
     formal_result=yyLambdaFormalFeed(&formal,c);
@@ -325,20 +417,20 @@ yyLambdaParamToken(YYSTYPE *lvalp)
     param_len=(size_t)(yy_c_buf_p-yytext_ptr-2);
     do
     {
-      c=capture ? yyLambdaCaptureInput()
+      c=capture ? yyLambdaCaptureInput(&formal)
                 : yyLambdaInput();
     }
     while ((c==' ')||(c=='\t')||(c=='\r')||(c=='\n'));
     if (c=='-')
-      c=capture ? yyLambdaCaptureInput()
+      c=capture ? yyLambdaCaptureInput(&formal)
                 : yyLambdaInput();
     else c=EOF;
     if (c=='>')
-      c=capture ? yyLambdaCaptureInput()
+      c=capture ? yyLambdaCaptureInput(&formal)
                 : yyLambdaInput();
     else c=EOF;
     while ((c==' ')||(c=='\t')||(c=='\r')||(c=='\n'))
-      c=capture ? yyLambdaCaptureInput()
+      c=capture ? yyLambdaCaptureInput(&formal)
                 : yyLambdaInput();
     if (c=='{')
     {
@@ -385,6 +477,7 @@ struct yyLambdaCaptureState
   char start_linebuf[80];
   char last_linebuf[80];
   BOOLEAN active;
+  BOOLEAN end_of_line;
 };
 
 struct yyLambdaReplayState
@@ -445,10 +538,13 @@ static void yyLambdaCaptureBegin()
   yyLambdaCapture.active=TRUE;
 }
 
-static int yyLambdaCaptureInput()
+static int yyLambdaCaptureInput(const yyLambdaFormalState *formal)
 {
+  if (yyLambdaCapture.end_of_line && (formal->stream_prefix==yyLambdaEffectfulPrefix))
+    return EOF;
   const size_t offset=yyLambdaCapture.offset;
   const int c=yyLambdaInput();
+  yyLambdaCapture.end_of_line=(c=='\n');
 
   /* Input-boundary replay applies an older replay's line event before
      returning the corresponding bytes, so the state observed here is final. */
@@ -625,7 +721,7 @@ static void yyLambdaSkipBlockComment()
 
     while (pos<end)
     {
-      const char *found=yyLambdaFindByte(pos,end,'*');
+      const char *found=(const char *)memchr(pos,'*',(size_t)(end-pos));
       if (found==NULL)
       {
         pos=end;
@@ -668,15 +764,7 @@ struct yyLambdaProbeReader
   const char *flex_end;
   const char *voice_pos;
   int input_kind;
-  FILE *file;
   long file_offset;
-  long saved_file_pos;
-  int saved_errno;
-  int file_pending;
-  BOOLEAN has_file_pending;
-  BOOLEAN file_probe_started;
-  BOOLEAN restore_file_pos;
-  BOOLEAN restore_errno;
   yyLambdaProbeResult exhaustion;
 };
 
@@ -735,7 +823,7 @@ yyLambdaProbeSkipFormal(yyLambdaProbeReader *reader,
     }
     else
     {
-      const char *newline=yyLambdaFindByte(pos,end,'\n');
+      const char *newline=(const char *)memchr(pos,'\n',(size_t)(end-pos));
       pos=(newline==NULL) ? end : (const char *)newline;
     }
   }
@@ -750,7 +838,7 @@ yyLambdaProbeSkipFormal(yyLambdaProbeReader *reader,
     }
     else
     {
-      const char *star=yyLambdaFindByte(pos,end,'*');
+      const char *star=(const char *)memchr(pos,'*',(size_t)(end-pos));
       pos=(star==NULL) ? end : (const char *)star;
     }
     if (pos>start) state->block_previous=(unsigned char)pos[-1];
@@ -760,6 +848,24 @@ yyLambdaProbeSkipFormal(yyLambdaProbeReader *reader,
   if (in_voice) reader->voice_pos=pos;
   else reader->flex_pos=pos;
   return yyLambdaFormalContinue;
+}
+
+static int yyLambdaProbeFileByte(yyLambdaProbeReader *reader)
+{
+  const long offset=reader->file_offset;
+  if (!yyLambdaHasWindow(offset) && !yyLambdaFillWindow(offset))
+  {
+    reader->exhaustion=yyLambdaProbeUnavailable;
+    return EOF;
+  }
+  const size_t pos=(size_t)(offset-yyLambdaWindow.start);
+  if ((pos>=yyLambdaWindow.count)||(offset==LONG_MAX))
+  {
+    reader->exhaustion=yyLambdaProbeNoMatch;
+    return EOF;
+  }
+  reader->file_offset++;
+  return yyLambdaWindow.data[pos];
 }
 
 static int yyLambdaProbeNext(yyLambdaProbeReader *reader) YY_LAMBDA_OUTLINE;
@@ -785,81 +891,22 @@ static int yyLambdaProbeNext(yyLambdaProbeReader *reader)
   if ((reader->voice_pos!=NULL)&&(*reader->voice_pos!='\0'))
     return (unsigned char)*reader->voice_pos++;
 
-  if (reader->input_kind==BI_file)
+  if ((reader->input_kind==BI_file) && (reader->file_offset>0))
   {
-    if (!reader->file_probe_started)
-    {
-      reader->file_probe_started=TRUE;
-      reader->saved_errno=errno;
-      reader->restore_errno=TRUE;
-      /* ftellptr==0 is Singular's sentinel for a non-seekable BI_file
-         (including redirected stdin after ftell fails). */
-      if ((reader->file==NULL)||(reader->file_offset<=0) ||
-          feof(reader->file)||ferror(reader->file) ||
-          ((reader->saved_file_pos=ftell(reader->file))<0))
-      {
-        reader->exhaustion=yyLambdaProbeUnavailable;
-        return EOF;
-      }
-      reader->restore_file_pos=TRUE;
-      if (fseek(reader->file,reader->file_offset,SEEK_SET)!=0)
-      {
-        reader->exhaustion=yyLambdaProbeUnavailable;
-        return EOF;
-      }
-    }
-
     for (;;)
     {
-      int c;
-      if (reader->has_file_pending)
-      {
-        c=reader->file_pending;
-        reader->has_file_pending=FALSE;
-      }
-      else
-        c=fgetc(reader->file);
-
-      if (c==EOF)
-      {
-        reader->exhaustion=ferror(reader->file)
-                           ? yyLambdaProbeUnavailable
-                           : yyLambdaProbeNoMatch;
-        return EOF;
-      }
-
-      /* feReadLine removes a backslash immediately followed by a newline
-         before flex sees the next physical line.  Apply the same filter while
-         peeking beyond its current in-memory line. */
-      if (c=='\\')
-      {
-        const int next=fgetc(reader->file);
-        if (next=='\n') continue;
-        if (next!=EOF)
-        {
-          reader->file_pending=next;
-          reader->has_file_pending=TRUE;
-        }
-      }
+      const int c=yyLambdaProbeFileByte(reader);
+      if (c!='\\') return c;
+      const int next=yyLambdaProbeFileByte(reader);
+      if (next=='\n') continue;
+      if (next!=EOF) reader->file_offset--;
       return c;
     }
   }
 
   reader->exhaustion=(reader->input_kind==BI_buffer)
-                     ? yyLambdaProbeNoMatch
-                     : yyLambdaProbeUnavailable;
+                     ? yyLambdaProbeNoMatch : yyLambdaProbeUnavailable;
   return EOF;
-}
-
-static BOOLEAN yyLambdaProbeFinish(yyLambdaProbeReader *reader)
-{
-  BOOLEAN restored=TRUE;
-  if (reader->restore_file_pos)
-  {
-    restored=(fseek(reader->file,reader->saved_file_pos,SEEK_SET)==0);
-  }
-  if (reader->restore_errno) errno=reader->saved_errno;
-  return restored;
 }
 
 static yyLambdaProbeResult yyLambdaProbe()
@@ -870,21 +917,13 @@ static yyLambdaProbeResult yyLambdaProbe()
   reader.flex_end=&yy_current_buffer->yy_ch_buf[yy_n_chars];
   reader.voice_pos=NULL;
   reader.input_kind=0;
-  reader.file=NULL;
   reader.file_offset=-1;
-  reader.saved_errno=0;
-  reader.file_pending=EOF;
-  reader.has_file_pending=FALSE;
-  reader.file_probe_started=FALSE;
-  reader.restore_file_pos=FALSE;
-  reader.restore_errno=FALSE;
   reader.exhaustion=yyLambdaProbeUnavailable;
 
   if (currentVoice!=NULL)
   {
     reader.voice_pos=yyLambdaVoiceSuffix();
     reader.input_kind=currentVoice->sw;
-    reader.file=currentVoice->files;
     reader.file_offset=currentVoice->ftellptr;
   }
 
@@ -942,8 +981,16 @@ static yyLambdaProbeResult yyLambdaProbe()
   if (c=='{') result=yyLambdaProbeMatch;
 
 probe_done:
-  if (!yyLambdaProbeFinish(&reader))
-    return yyLambdaProbeUnavailable;
+  /* A computed name or subscript in an ordinary expression can call user
+     code before the next logical line arrives. Return the '(' in time for
+     that call. Plain parameter lists can still span streamed lines. */
+  if ((result==yyLambdaProbeUnavailable) &&
+      (formal.stream_prefix==yyLambdaEffectfulPrefix) &&
+      (currentVoice!=NULL) &&
+      ((currentVoice->sw==BI_stdin) ||
+       ((currentVoice->sw==BI_file)&&(currentVoice->ftellptr==0))) &&
+      (currentVoice->buffer!=NULL) && (strchr(currentVoice->buffer,'\n')!=NULL))
+    return yyLambdaProbeNoMatch;
   return result;
 }
 

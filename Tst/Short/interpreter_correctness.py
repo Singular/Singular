@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 
 MODES = ("file", "stdin", "execute", "library")
@@ -185,6 +186,66 @@ proc old=x->{int y=x+1;y*y};
     result.append(checks("standard_continuation", "int value=1+\\\n2;\n",
         ['value==3'], modes=("file", "stdin", "execute")))
 
+    result.append(checks("indexed_formals", """
+proc normal(int a(1), int a(2)){return(a(1)+a(2));};
+proc f=(int a(1), int a(2))->{return(a(1)+a(2));};
+proc g=(a(1))->{return(a(1));};
+""", ["normal(3,4)==7", "f(3,4)==normal(3,4)", "g(11)==11"], reference=False))
+
+    for explicit_type in ("", "int "):
+        # The continuation joins the header before an ambiguous computed name
+        # can have side effects on a pipe. Named-file input uses the same text.
+        result.append(checks("continued_computed_" + ("typed" if explicit_type else "untyped"),
+            'string name="a";\nproc f=(' + explicit_type + '`name`,\\\nint b)->{return(a+b);};\n',
+            ["f(2,3)==5"], reference=False, modes=("file", "stdin")))
+
+    # A caller sends the rest of the expression only after its first element
+    # has run. The two positions exercise the initial probe and captured input.
+    for name, opening in (("first", ""), ("later", "\n a,")):
+        result.append(Case("pipe_progress_" + name,
+            'int a=7;\nproc mark(){write(":w pipe-ready","seen");return("a");};\n'
+            'list l=(' + opening + '`mark()`,\n// resume input\na\n);\nprint(l[2]);\n',
+            "7\n", modes=("incremental_stdin",)))
+
+    result.append(Case("pipe_echo_order",
+        'int a=7;\nproc mark(){print("SIDE EFFECT");return("a");};\necho=2;\n'
+        'list l=(`mark()`,\na\n);\necho=0;\nprint(l[2]);\n',
+        'STDIN   4> list l=(`mark()`,\n::mark   1. \n'
+        '::mark   2. print("SIDE EFFECT");return("a");\nSIDE EFFECT\n'
+        'STDIN   5> a\nSTDIN   6. );\nSTDIN   7> echo=0;\n7\n', modes=("stdin",)))
+
+    # Split the suffix around a raw read-ahead boundary. The earlier ordinary
+    # list and any cached negative answer must not hide the later declaration.
+    for width in (65534, 65536, 65538):
+        result.append(checks(f"file_window_suffix_{width}",
+            "int a=1;list pair=(\na,\na\n);\nproc f=(int x)\n" + " " * width +
+            "->{return(x+2);};\n", ["pair[1]==1", "f(3)==5"], reference=False,
+            modes=("file",)))
+
+    # A semicolon inside a protected part of a formal cannot end the header.
+    result.append(checks("file_window_formal_comment",
+        "proc f=(int /* before\n" + "x" * 65536 + " ; after */ x)\n"
+        "->{return(x);};\n", ["f(7)==7"], reference=False, modes=("file",)))
+
+    result.append(checks("loop_comment_expression_and_real_lambda", """
+int sum=0;
+for(int i=1;i<=3;i++)
+{
+  sum=sum+(i/* ignored (q) -> {q;} */+1);
+  proc f=(x /* identifier */)->{return(x+2);};
+  sum=sum+f(i);
+  kill f;
+}
+""", ["sum==21"], reference=False))
+
+    result.append(checks("loop_comment_old_expression", """
+int sum=0;
+for(int i=1;i<=3;i++)
+{
+  sum=sum+(i/* ignored (q) -> {q;} **/ *2);
+}
+""", ["sum==12"]))
+
     result.append(checks("new_multiline_header", """
 proc f=(
 int x,
@@ -193,9 +254,7 @@ int y
 ->
 {return(x+y);};
 """, ['f(3,4)==7'], reference=False,
-       # Ordinary non-seekable input is line-oriented. Its supported spelling
-       # is tested separately with explicit backslash continuations.
-       modes=("file", "execute", "library")))
+       modes=MODES))
 
     result.append(checks("new_continued_header",
         "proc f=(int x)\\\n-\\\n>\\\n{return(x+2);};\n",
@@ -273,6 +332,27 @@ def invoke(binary, case, mode, directory, timeout, env):
         source = b""
     elif mode == "stdin":
         source = case.source.encode()
+    elif mode == "incremental_stdin":
+        first, rest = case.source.split("// resume input\n")
+        ready = directory / "pipe-ready"
+        if ready.exists():
+            ready.unlink()
+        with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, cwd=directory, env=env) as child:
+            try:
+                child.stdin.write(first.encode())
+                child.stdin.flush()
+                deadline = time.monotonic() + timeout
+                while not ready.exists() and child.poll() is None:
+                    if time.monotonic() >= deadline:
+                        raise subprocess.TimeoutExpired(command, timeout)
+                    time.sleep(0.01)
+                stdout, stderr = child.communicate(rest.encode(), timeout=timeout)
+                return child.returncode, stdout, stderr
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                    child.communicate()
     elif mode == "execute":
         source = ("execute(" + singular_string(case.source) + ");\nquit;\n").encode()
     elif mode == "library":
