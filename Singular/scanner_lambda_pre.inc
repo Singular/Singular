@@ -21,56 +21,23 @@ static inline BOOLEAN
 yyLambdaArrowScanBytes(yyLambdaArrowScanState *state,
                        const unsigned char *bytes, const size_t count)
 {
-  for (size_t i=0;i<count;i++)
+  (void)state;
+  const unsigned char *cursor=bytes;
+  const unsigned char *end=bytes+count;
+  while (cursor<end)
   {
-    const int c=bytes[i];
+    const unsigned char *arrow=(const unsigned char *)
+      memchr(cursor,'>',(size_t)(end-cursor));
+    if (arrow==NULL) return FALSE;
 
-    /* feReadLine removes backslash-newline continuations before flex sees
-       file input.  Apply the same filter to this raw whole-source scan,
-       including when the sequence crosses an fread() boundary. */
-    if (state->continuation_state==1)
-    {
-      state->continuation_state=0;
-      if (c=='\n') continue;
-      if (c=='\r')
-      {
-        state->continuation_state=2;
-        continue;
-      }
-      state->stage=0;
-    }
-    else if (state->continuation_state==2)
-    {
-      state->continuation_state=0;
-      if (c=='\n') continue;
-      state->stage=0;
-    }
-    if (c=='\\')
-    {
-      state->continuation_state=1;
-      continue;
-    }
-
-    switch (state->stage)
-    {
-      case 0:
-        if (c==')') state->stage=1;
-        break;
-      case 1:
-        if ((c==' ') || (c=='\t') || (c=='\r') || (c=='\n')) break;
-        if (c=='-') state->stage=2;
-        else state->stage=(c==')') ? 1 : 0;
-        break;
-      case 2:
-        if (c=='>') state->stage=3;
-        else state->stage=(c==')') ? 1 : 0;
-        break;
-      default:
-        if ((c==' ') || (c=='\t') || (c=='\r') || (c=='\n')) break;
-        if (c=='{') return TRUE;
-        state->stage=(c==')') ? 1 : 0;
-        break;
-    }
+    /* A real lambda always contains a logical ->.  Treat a chunk boundary or
+       a line boundary before '>' as a conservative match because feReadLine
+       removes backslash-newline continuations.  False positives merely retain
+       the full local probe; false negatives would be unsafe. */
+    if ((arrow==bytes) || (arrow[-1]=='-') ||
+        (arrow[-1]=='\n') || (arrow[-1]=='\r'))
+      return TRUE;
+    cursor=arrow+1;
   }
   return FALSE;
 }
@@ -98,9 +65,11 @@ static BOOLEAN yyLambdaCurrentSourceMayHaveArrowSlow()
     if (currentVoice->buffer==NULL) return TRUE;
     const unsigned char *bytes=
       (const unsigned char *)currentVoice->buffer;
-    size_t count=0;
-    while ((count<yyLambdaBufferArrowScanLimit)&&(bytes[count]!='\0'))
-      count++;
+    const unsigned char *terminator=(const unsigned char *)
+      memchr(bytes,'\0',yyLambdaBufferArrowScanLimit);
+    const size_t count=(terminator==NULL)
+                       ? yyLambdaBufferArrowScanLimit
+                       : (size_t)(terminator-bytes);
     if (yyLambdaArrowScanBytes(&scan,bytes,count))
       return yyLambdaRememberArrowState(TRUE);
     return yyLambdaRememberArrowState(

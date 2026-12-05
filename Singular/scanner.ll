@@ -108,9 +108,6 @@ void yyLambdaReplayFinishInput() YY_LAMBDA_COLD;
    procedure needs no global-cache maintenance. */
 #define YY_LAMBDA_FAST_ORDINARY_PAREN() \
   do { \
-    if (LIKELY((currentVoice!=NULL) && \
-               (currentVoice->lambda_arrow_state==yyLambdaArrowNo))) \
-      return '('; \
     if (LIKELY(yy_hold_char=='(')) \
       return '('; \
     if (yytext_ptr>yy_current_buffer->yy_ch_buf) \
@@ -118,9 +115,17 @@ void yyLambdaReplayFinishInput() YY_LAMBDA_COLD;
       const unsigned int previous=(unsigned char)yytext_ptr[-1]; \
       const unsigned int folded=previous | 0x20U; \
       if (LIKELY(((folded-(unsigned int)'a')<=25U) || \
-                 ((previous-(unsigned int)'0')<=9U))) \
+                 ((previous-(unsigned int)'0')<=9U) || \
+                 (previous==(unsigned int)'@') || \
+                 (previous==(unsigned int)'\'') || \
+                 (previous==(unsigned int)'_') || \
+                 (previous==(unsigned int)')') || \
+                 (previous==(unsigned int)']'))) \
         return '('; \
     } \
+    if (LIKELY((currentVoice!=NULL) && \
+               (currentVoice->lambda_arrow_state==yyLambdaArrowNo))) \
+      return '('; \
   } while (0)
 
 
