@@ -1075,20 +1075,6 @@ BOOLEAN iiLoadLIB(FILE *fp, const char *libnamebuf, const char*newlib,
 
 
 /*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*/
-static inline char *iiDupProcinfoName(const char *s)
-{
-  size_t length=0;
-  while (s[length]!='\0') length++;
-  length++;
-#ifdef HAVE_OMALLOC
-  if (UNLIKELY(length>OM_MAX_BLOCK_SIZE))
-    return iiDupLongIdentifier(s,length);
-#endif
-  char *copy=(char *)omAlloc(length);
-  memcpy(copy,s,length);
-  return copy;
-}
-
 procinfo *iiInitSingularProcinfo(procinfov pi, const char *libname,
               const char *procname, int, long pos, BOOLEAN pstatic)
 {

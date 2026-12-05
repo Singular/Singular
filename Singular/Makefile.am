@@ -199,7 +199,7 @@ EXTRA_DIST = grammar.y libparse.ll make_alllib.sh make_grammar make_table \
              LIB/all.lib.tmpl singular-libs LIB/help.cnf LIB/.singularrc \
 	     LIB/COPYING links/slInit_Dynamic.cc gentable.cc \
 	     identifier_alloc.h identifier_alloc.inc lambda.inc scanner_lambda.h \
-	     scanner_lambda_pre.inc scanner_lambda.inc
+	     scanner_lambda_pre.inc scanner_lambda.inc fevoices_lambda.inc
 
 singularalllibrarydir = ${datadir}/singular/LIB
 singularalllibrary = all.lib

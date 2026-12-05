@@ -1,6 +1,18 @@
 /* Private typed-lambda implementation, included by ipshell.cc at the
    implementation's established translation-unit position. */
 
+#include "Singular/scanner_lambda.h"
+
+#if defined(__GNUC__) || defined(__clang__)
+#if defined(__APPLE__) && defined(__MACH__)
+#define II_LAMBDA_OUTLINE __attribute__((section("__TEXT,__lambda_text"),noinline))
+#else
+#define II_LAMBDA_OUTLINE __attribute__((section(".lambda_text"),noinline))
+#endif
+#else
+#define II_LAMBDA_OUTLINE
+#endif
+
 // counter for generated lambda names; unsigned overflow is defined
 static unsigned long iiLambdaCount = 0;
 
@@ -150,3 +162,17 @@ BOOLEAN II_LAMBDA_OUTLINE iiARROWparams(leftv r, char* params, char *s)
   r->rtyp=PROC_CMD;
   return FALSE;
 }
+
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((visibility("hidden")))
+#endif
+BOOLEAN iiARROWlegacy(leftv r, char* a, char *s);
+
+BOOLEAN II_LAMBDA_OUTLINE iiARROW(leftv r, char* a, char *s)
+{
+  if (UNLIKELY((a!=NULL)&&(a==yyLambdaPendingParams)))
+    return iiARROWparams(r,a,s);
+  return iiARROWlegacy(r,a,s);
+}
+
+#undef II_LAMBDA_OUTLINE

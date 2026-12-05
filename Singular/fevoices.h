@@ -94,11 +94,6 @@ class Voice
 EXTERN_VAR Voice  *currentVoice;
 
 Voice * feInitStdin(Voice *pp);
-#if defined(__GNUC__) || defined(__clang__)
-void feReportPrematureEof() __attribute__((visibility("hidden")));
-#else
-void feReportPrematureEof();
-#endif
 
 const  char * VoiceName();
 int VoiceLine();
@@ -114,3 +109,4 @@ void    myyoldbuffer(void * oldb);
 
 #endif
 #endif
+

@@ -6,6 +6,7 @@
 /* Private allocation helpers for identifier strings. */
 
 #include <stddef.h>
+#include <string.h>
 
 #include "kernel/mod2.h"
 #include "omalloc/omalloc.h"
@@ -48,6 +49,21 @@ static inline char *iiDupIdentifier(const char *s)
 #endif
   char *copy=(char *)omAlloc(length);
   iiCopyIdentifier(copy,s,length);
+  return copy;
+}
+
+/* Procedure-info names are freed with omFreeBinAddr. */
+static inline char *iiDupProcinfoName(const char *s)
+{
+  size_t length=0;
+  while (s[length]!='\0') length++;
+  length++;
+#ifdef HAVE_OMALLOC
+  if (UNLIKELY(length>OM_MAX_BLOCK_SIZE))
+    return iiDupLongIdentifier(s,length);
+#endif
+  char *copy=(char *)omAlloc(length);
+  memcpy(copy,s,length);
   return copy;
 }
 

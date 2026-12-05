@@ -6,8 +6,6 @@
 #include <string.h>
 #include <stdlib.h>
 #include <ctype.h>
-#include <errno.h>
-#include <limits.h>
 
 #include "kernel/mod2.h"
 #include "omalloc/omalloc.h"
@@ -15,7 +13,6 @@
 #include "Singular/stype.h"
 #include "Singular/ipshell.h"
 #include "Singular/identifier_alloc.h"
-#include "Singular/scanner_lambda.h"
 #include "Singular/fevoices.h"
 #include "kernel/oswrapper/feread.h"
 
@@ -28,91 +25,6 @@ extern char * yytext;
 //extern unsigned char * yytext;
 extern int yyleng;
 extern int inerror;
-
-#if defined(__GNUC__) || defined(__clang__)
-#if defined(__APPLE__) && defined(__MACH__)
-#define YY_LAMBDA_OUTLINE __attribute__((section("__TEXT,__lambda_text"),noinline))
-#else
-#define YY_LAMBDA_OUTLINE __attribute__((section(".lambda_text"),noinline))
-#endif
-#define YY_LAMBDA_COLD YY_LAMBDA_OUTLINE
-#define YY_LAMBDA_NOINLINE YY_LAMBDA_OUTLINE
-#else
-#define YY_LAMBDA_OUTLINE
-#define YY_LAMBDA_COLD
-#define YY_LAMBDA_NOINLINE
-#endif
-
-enum yyLambdaProbeResult
-{
-  yyLambdaProbeNoMatch,
-  yyLambdaProbeMatch,
-  yyLambdaProbeUnavailable
-};
-
-/* First classify a possible anonymous-procedure header without advancing a
-   voice or changing diagnostics.  Only a confirmed header is then consumed
-   through flex's buffer machinery. */
-static yyLambdaProbeResult yyLambdaProbe() YY_LAMBDA_OUTLINE;
-static int yyLambdaParamToken(YYSTYPE *lvalp) YY_LAMBDA_COLD;
-static int yyLambdaOpeningParenToken(YYSTYPE *lvalp) YY_LAMBDA_NOINLINE;
-static int yyLambdaInput() YY_LAMBDA_OUTLINE;
-static void yyLambdaRewind() YY_LAMBDA_OUTLINE;
-static void yyLambdaLeaveOpeningBrace() YY_LAMBDA_OUTLINE;
-static void yyLambdaCaptureBegin() YY_LAMBDA_OUTLINE;
-struct yyLambdaFormalState;
-static int yyLambdaCaptureInput(const yyLambdaFormalState *formal) YY_LAMBDA_OUTLINE;
-static void yyLambdaCaptureDiscard() YY_LAMBDA_OUTLINE;
-static void yyLambdaCaptureReplay() YY_LAMBDA_OUTLINE;
-static int yyLambdaTrackedInput() YY_LAMBDA_COLD;
-static void yyLambdaSkipBlockComment() YY_LAMBDA_COLD;
-static void yyLambdaErrorUserAction() YY_LAMBDA_COLD;
-static void yyLambdaReplayDiscardAll() YY_LAMBDA_OUTLINE;
-struct yyLambdaReplayState;
-static yyLambdaReplayState *yyLambdaReplays=NULL;
-
-enum yyLambdaArrowState
-{
-  yyLambdaArrowUnknown=0,
-  yyLambdaArrowNo,
-  yyLambdaArrowMaybe
-};
-
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((visibility("hidden")))
-#endif
-char *yyLambdaPendingParams=NULL;
-
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((visibility("hidden")))
-#endif
-void yyLambdaReplayLine(long offset) YY_LAMBDA_COLD;
-
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((visibility("hidden")))
-#endif
-void yyLambdaReplayFinishInput() YY_LAMBDA_COLD;
-
-/* Preserve the historical one-token return for ordinary parentheses.  Cache
-   the arrow classification in the voice itself, so entering and leaving a
-   procedure needs no global-cache maintenance. */
-#define YY_LAMBDA_FAST_ORDINARY_PAREN() \
-  do { \
-    if (LIKELY((currentVoice!=NULL) && \
-               (currentVoice->lambda_arrow_state==yyLambdaArrowNo))) \
-      return '('; \
-    if (LIKELY(yy_hold_char=='(')) \
-      return '('; \
-    if (yytext_ptr>yy_current_buffer->yy_ch_buf) \
-    { \
-      const unsigned int previous=(unsigned char)yytext_ptr[-1]; \
-      const unsigned int folded=previous | 0x20U; \
-      if (LIKELY(((folded-(unsigned int)'a')<=25U) || \
-                 ((previous-(unsigned int)'0')<=9U))) \
-        return '('; \
-    } \
-  } while (0)
-
 
 #include "scanner_lambda_pre.inc"
 
@@ -163,7 +75,7 @@ static char * dupyytextNL()
 
   #undef YY_INPUT
   #define YY_INPUT(buf,result,max_size) \
-          result=feReadLine((char *)(buf),(max_size))
+          result = feReadLine( (char *) (buf), (max_size) )
 
   #undef YY_USER_ACTION
   #define YY_USER_ACTION \
@@ -414,12 +326,7 @@ newline                  {
                              rc = IsCmd((char *)yytext,lvalp->i);
                              if (rc) return rc;
                            }
-#ifdef HAVE_OMALLOC
-                           if (UNLIKELY(yyleng>=OM_MAX_BLOCK_SIZE))
-                             lvalp->name=iiDupIdentifier((char *)yytext);
-                           else
-#endif
-                             lvalp->name=omStrDup((char *)yytext);
+                           YY_DUP_SCANNED_IDENTIFIER(lvalp->name);
                            return UNKNOWN_IDENT;
                          }
 

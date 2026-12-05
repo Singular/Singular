@@ -63,7 +63,6 @@
 #include "Singular/tok.h"
 #include "Singular/ipid.h"
 #include "Singular/identifier_alloc.h"
-#include "Singular/scanner_lambda.h"
 #include "Singular/subexpr.h"
 #include "Singular/fevoices.h"
 #include "Singular/sdb.h"
@@ -6489,23 +6488,10 @@ BOOLEAN iiTestAssume(leftv a, leftv b)
 
 #include "libparse.h"
 
-#if defined(__GNUC__) || defined(__clang__)
-#if defined(__APPLE__) && defined(__MACH__)
-#define II_LAMBDA_OUTLINE __attribute__((section("__TEXT,__lambda_text"),noinline))
-#else
-#define II_LAMBDA_OUTLINE __attribute__((section(".lambda_text"),noinline))
-#endif
-#else
-#define II_LAMBDA_OUTLINE
-#endif
-
 #include "lambda.inc"
 
 /* Keep the established implementation as a separate ordinary-text function.
    Its code and the layout of all later hot functions remain unchanged. */
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((visibility("hidden")))
-#endif
 BOOLEAN iiARROWlegacy(leftv r, char* a, char *s)
 {
   size_t len=strlen(a)+strlen(s)+30; /* max. 27 currently */
@@ -6540,15 +6526,6 @@ BOOLEAN iiARROWlegacy(leftv r, char* a, char *s)
   //r->data=ss;
   return FALSE;
 }
-
-BOOLEAN II_LAMBDA_OUTLINE iiARROW(leftv r, char* a, char *s)
-{
-  if (UNLIKELY((a!=NULL)&&(a==yyLambdaPendingParams)))
-    return iiARROWparams(r,a,s);
-  return iiARROWlegacy(r,a,s);
-}
-
-#undef II_LAMBDA_OUTLINE
 
 BOOLEAN iiAssignCR(leftv r, leftv arg)
 {
@@ -6706,3 +6683,4 @@ int siSetCpus(int cpu)
   feSetOptValue(FE_OPT_CPUS,cpu);
   return old;
 }
+
