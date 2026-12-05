@@ -197,7 +197,9 @@ singularlibrary = $(SLIB0:%=LIB/%) $(SLIB1:%=LIB/%) $(PLIBS:%=LIB/%) $(SLIB2:%=L
 nobase_dist_singularlibrary_DATA = LIB/tst.lib LIB/help.cnf ${singularlibrary}
 EXTRA_DIST = grammar.y libparse.ll make_alllib.sh make_grammar make_table \
              LIB/all.lib.tmpl singular-libs LIB/help.cnf LIB/.singularrc \
-	     LIB/COPYING links/slInit_Dynamic.cc gentable.cc
+	     LIB/COPYING links/slInit_Dynamic.cc gentable.cc \
+	     identifier_alloc.h identifier_alloc.inc lambda.inc scanner_lambda.h \
+	     scanner_lambda_pre.inc scanner_lambda.inc
 
 singularalllibrarydir = ${datadir}/singular/LIB
 singularalllibrary = all.lib

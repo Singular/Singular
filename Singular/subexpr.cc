@@ -25,6 +25,7 @@
 #include "kernel/oswrapper/timer.h"
 #include "Singular/tok.h"
 #include "Singular/ipid.h"
+#include "Singular/identifier_alloc.h"
 #include "Singular/ipshell.h"
 #include "Singular/lists.h"
 #include "Singular/attrib.h"

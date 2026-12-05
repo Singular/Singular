@@ -9,6 +9,7 @@
 
 #include "Singular/tok.h"
 #include "misc/options.h"
+#include "Singular/identifier_alloc.h"
 #include "Singular/ipid.h"
 #include "polys/monomials/ring.h"
 #include "Singular/subexpr.h"

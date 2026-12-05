@@ -57,6 +57,7 @@ long farey_cnt=0L;
 #include "Singular/fevoices.h"
 #include "Singular/tok.h"
 #include "Singular/ipid.h"
+#include "Singular/identifier_alloc.h"
 #include "Singular/sdb.h"
 #include "Singular/subexpr.h"
 #include "Singular/lists.h"

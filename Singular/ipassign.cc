@@ -39,6 +39,7 @@
 //#include "weight.h"
 #include "tok.h"
 #include "ipid.h"
+#include "identifier_alloc.h"
 #include "idrec.h"
 #include "subexpr.h"
 #include "lists.h"

@@ -1,7 +1,11 @@
 name: Run tests
 
-# Trigger the workflow on push or pull request
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+  schedule:
+    # Keep one redundant macOS configuration off the PR critical path.
+    - cron: '0 3 * * *'
 
 env:
   prefix: "/tmp/prefix"
@@ -11,16 +15,14 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-        configflags: ["", "--with-ntl --with-flint", "--without-ntl --with-flint"]
-        include:
-          - os: macos-15
-            configflags: "--with-ntl --with-flint"
-          - os: macos-26
-            configflags: "--with-ntl --with-flint"
-          - os: macos-26-intel
-            configflags: "--with-ntl --with-flint"
+      matrix: >-
+        ${{
+          fromJSON(
+            github.event_name == 'schedule'
+            && '{"include":[{"os":"macos-15","configflags":"--with-ntl --with-flint"}]}'
+            || '{"os":["ubuntu-latest","macos-latest"],"configflags":["","--with-ntl --with-flint","--without-ntl --with-flint"],"include":[{"os":"macos-26","configflags":"--with-ntl --with-flint"},{"os":"macos-26-intel","configflags":"--with-ntl --with-flint"}]}'
+          )
+        }}
 
     steps:
       - uses: actions/checkout@v5
@@ -94,6 +96,7 @@ jobs:
       #  if: ${{ always() }}
 
   cygwin:
+    if: github.event_name != 'schedule'
     runs-on: windows-latest
     timeout-minutes: 120
     env:
@@ -154,6 +157,7 @@ jobs:
         run: bash --login -eo pipefail -c '/tmp/prefix/bin/Singular --version'
 
   extra:
+    if: github.event_name != 'schedule'
 
     runs-on: ubuntu-latest
 

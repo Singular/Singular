@@ -22,6 +22,7 @@
 #include "Singular/stype.h"
 #include "Singular/fehelp.h"
 #include "Singular/ipid.h"
+#include "Singular/identifier_alloc.h"
 #include "misc/intvec.h"
 #include "kernel/oswrapper/feread.h"
 #include "Singular/fevoices.h"

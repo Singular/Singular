@@ -13,6 +13,7 @@
 #include "reporter/reporter.h"
 #include "kernel/oswrapper/feread.h"
 #include "Singular/fevoices.h"
+#include "Singular/scanner_lambda.h"
 #include "Singular/subexpr.h"
 #include "Singular/ipshell.h"
 #include "Singular/sdb.h"
@@ -47,15 +48,6 @@ EXTERN_VAR int blocknest; /* scaner.l internal */
 VAR int    yy_noeof=0;     // the scanner "state"
 VAR int    yy_blocklineno; // to get the lineno of the block start from scanner
 VAR Voice  *currentVoice = NULL;
-#if defined(__GNUC__) || defined(__clang__)
-extern void yyLambdaReplayLine(long offset)
-  __attribute__((visibility("hidden")));
-extern void yyLambdaReplayFinishInput()
-  __attribute__((visibility("hidden")));
-#else
-extern void yyLambdaReplayLine(long offset);
-extern void yyLambdaReplayFinishInput();
-#endif
 // FILE   *feFilePending; /*temp. storage for grammar.y */
 
 //static const char * BT_name[]={"BT_none","BT_break","BT_proc","BT_example",

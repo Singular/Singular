@@ -26,6 +26,7 @@
 
 #include "maps_ip.h"
 #include "ipid.h"
+#include "identifier_alloc.h"
 
 
 #include "lists.h"
