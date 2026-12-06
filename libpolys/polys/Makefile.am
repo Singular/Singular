@@ -63,7 +63,8 @@ EXTRA_DIST = \
 	templates/pp_Mult_Coeff_mm_DivSelectMult__T.cc \
 	templates/pp_Mult_mm_Noether__T.cc operations/p_Mult_q.h \
 	templates/p_kBucketSetLm__T.cc templates/p_Minus_mm_Mult_qq__T.cc \
-	templates/p_Merge_q__T.cc templates/p_Add_q__T.cc templates/p_Neg__T.cc
+	templates/p_Merge_q__T.cc templates/p_Add_q__T.cc templates/p_Neg__T.cc \
+	monomials/map_preimage_alloc.inc
 
 
 p_Procs_FieldGeneral_la_CPPFLAGS = -Dp_Procs_FieldGeneral ${P_PROCS_CPPFLAGS_COMMON}

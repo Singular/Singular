@@ -9,6 +9,7 @@
 
 #include "Singular/tok.h"
 #include "misc/options.h"
+#include "Singular/identifier_alloc.h"
 #include "Singular/ipid.h"
 #include "polys/monomials/ring.h"
 #include "Singular/subexpr.h"
@@ -1078,8 +1079,10 @@ procinfo *iiInitSingularProcinfo(procinfov pi, const char *libname,
               const char *procname, int, long pos, BOOLEAN pstatic)
 {
   memset(pi,0,sizeof(*pi));
-  pi->libname = omStrDup(libname);
-  pi->procname = omStrDup(procname);
+  // piKill uses the fast bin-only free path for these names.  Keep oversized
+  // library and procedure names in reusable special bins as well.
+  pi->libname = iiDupProcinfoName(libname);
+  pi->procname = iiDupProcinfoName(procname);
   pi->language = LANG_SINGULAR;
   pi->ref = 1;
   pi->is_static = pstatic;

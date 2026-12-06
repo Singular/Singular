@@ -1,7 +1,11 @@
 name: Run tests
 
-# Trigger the workflow on push or pull request
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+  schedule:
+    # Keep one redundant macOS configuration off the PR critical path.
+    - cron: '0 3 * * *'
 
 env:
   prefix: "/tmp/prefix"
@@ -11,16 +15,14 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-        configflags: ["", "--with-ntl --with-flint", "--without-ntl --with-flint"]
-        include:
-          - os: macos-15
-            configflags: "--with-ntl --with-flint"
-          - os: macos-26
-            configflags: "--with-ntl --with-flint"
-          - os: macos-26-intel
-            configflags: "--with-ntl --with-flint"
+      matrix: >-
+        ${{
+          fromJSON(
+            github.event_name == 'schedule'
+            && '{"include":[{"os":"macos-15","configflags":"--with-ntl --with-flint"}]}'
+            || '{"os":["ubuntu-latest","macos-latest"],"configflags":["","--with-ntl --with-flint","--without-ntl --with-flint"],"include":[{"os":"macos-26","configflags":"--with-ntl --with-flint"},{"os":"macos-26-intel","configflags":"--with-ntl --with-flint"}]}'
+          )
+        }}
 
     steps:
       - uses: actions/checkout@v5
@@ -43,7 +45,7 @@ jobs:
             sudo apt-get update
             # sharutils is for uudecode
             sudo apt-get install -y \
-              sharutils libgmp-dev libreadline-dev libmpfr-dev libntl-dev libcdd-dev \
+              sharutils strace libgmp-dev libreadline-dev libmpfr-dev libntl-dev libcdd-dev \
               4ti2 normaliz libopenblas-dev libflint-dev \
               cmake
           elif [ "$RUNNER_OS" == "macOS" ]; then
@@ -56,10 +58,22 @@ jobs:
           fi
 
       - run: ./autogen.sh
+      - name: Compile the interpreter scanner with xalloc
+        if: runner.os == 'Linux' && matrix.configflags == ''
+        run: |
+          mkdir "$RUNNER_TEMP/singular-xalloc"
+          cd "$RUNNER_TEMP/singular-xalloc"
+          "$GITHUB_WORKSPACE/configure" --disable-omalloc
+          make -C factory factory.h factoryconf.h
+          make -C Singular libSingular_la-scanner.lo
       - run: ./configure --prefix=$prefix --enable-gfanlib ${{ matrix.configflags }}
       - run: make -j3
       - run: make check
       - run: make install
+
+      - name: Check scanner I/O after ordinary arrows and at the 8 MiB boundary
+        if: runner.os == 'Linux' && matrix.configflags == ''
+        run: python3 Tst/Short/scanner_file_io.py --singular "$prefix/bin/Singular"
 
       - run: cd Tst && ./regress.cmd -s $prefix/bin/Singular Old/universal.lst
         if: ${{ always() }}
@@ -73,6 +87,10 @@ jobs:
         if: ${{ always() }}
       - run: cd Tst && ./regress.cmd -s $prefix/bin/Singular Short/ok_s.lst
         if: ${{ always() }}
+
+      - name: Check interpreter input paths and exact diagnostics
+        if: ${{ always() }}
+        run: python3 Tst/Short/interpreter_correctness.py --singular "$prefix/bin/Singular"
 
       - name: Run Tst/New/new.tst (if present)
         if: ${{ always() && runner.os == 'Linux' && matrix.configflags == '--with-ntl --with-flint' && hashFiles('Tst/New/new.tst') != '' }}
@@ -90,6 +108,7 @@ jobs:
       #  if: ${{ always() }}
 
   cygwin:
+    if: github.event_name != 'schedule'
     runs-on: windows-latest
     timeout-minutes: 120
     env:
@@ -150,6 +169,7 @@ jobs:
         run: bash --login -eo pipefail -c '/tmp/prefix/bin/Singular --version'
 
   extra:
+    if: github.event_name != 'schedule'
 
     runs-on: ubuntu-latest
 

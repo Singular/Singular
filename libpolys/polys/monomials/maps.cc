@@ -28,6 +28,8 @@
 
 #define MAX_MAP_DEG 128
 
+#include "map_preimage_alloc.inc"
+
 /*2
 * copy a map
 */
@@ -37,7 +39,7 @@ map maCopy(map theMap, const ring r)
   map m=(map)idInit(IDELEMS(theMap),0);
   for (i=IDELEMS(theMap)-1; i>=0; i--)
       m->m[i] = p_Copy(theMap->m[i],r);
-  m->preimage=omStrDup(theMap->preimage);
+  m->preimage=maDupPreimage(theMap->preimage);
   return m;
 }
 

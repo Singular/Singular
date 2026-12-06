@@ -62,6 +62,7 @@
 #include "Singular/maps_ip.h"
 #include "Singular/tok.h"
 #include "Singular/ipid.h"
+#include "Singular/identifier_alloc.h"
 #include "Singular/subexpr.h"
 #include "Singular/fevoices.h"
 #include "Singular/sdb.h"
@@ -833,7 +834,7 @@ leftv iiMap(map theMap, const char * what)
       if (save_r!=NULL)
       {
         IDMAP(w)->preimage=save_r;
-        IDMAP((idhdl)v)->preimage=omStrDup(save_r);
+        IDMAP((idhdl)v)->preimage=iiDupIdentifier(save_r);
         v->rtyp=MAP_CMD;
       }
       return v;
@@ -1241,7 +1242,17 @@ int iiDeclCommand(leftv sy, leftv name, int lev,int t, idhdl* root,BOOLEAN isrin
       currentVoice->filename,yylineno,my_yylinebuf);
     }
     {
-      sy->data = (char *)enterid(id,lev,t,root,init_b);
+      /* New unresolved names own their scanner allocation.  Move that
+         allocation into the identifier record instead of duplicating it;
+         this also preserves the special-bin allocation used for oversized
+         computed identifiers. */
+      if (name->rtyp==UNKNOWN)
+      {
+        name->name=NULL;
+        sy->data = (char *)enteridOwned((char *)id,lev,t,root,init_b);
+      }
+      else
+        sy->data = (char *)enterid(id,lev,t,root,init_b);
     }
     if (sy->data!=NULL)
     {
@@ -1560,7 +1571,7 @@ BOOLEAN iiExport (leftv v, int toLev, package pack)
           {
             Warn("redefining %s (%s)",IDID(old),my_yylinebuf);
           }
-          v->name=omStrDup(v->name);
+          v->name=iiDupIdentifier(v->name);
           killhdl2(old,&(pack->idroot),currRing);
         }
         else
@@ -6477,7 +6488,11 @@ BOOLEAN iiTestAssume(leftv a, leftv b)
 
 #include "libparse.h"
 
-BOOLEAN iiARROW(leftv r, char* a, char *s)
+#include "lambda.inc"
+
+/* Keep the established implementation as a separate ordinary-text function.
+   Its code and the layout of all later hot functions remain unchanged. */
+BOOLEAN iiARROWlegacy(leftv r, char* a, char *s)
 {
   size_t len=strlen(a)+strlen(s)+30; /* max. 27 currently */
   char *ss=(char*)omAlloc(len);

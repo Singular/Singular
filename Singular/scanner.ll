@@ -12,6 +12,7 @@
 #include "Singular/tok.h"
 #include "Singular/stype.h"
 #include "Singular/ipshell.h"
+#include "Singular/identifier_alloc.h"
 #include "Singular/fevoices.h"
 #include "kernel/oswrapper/feread.h"
 
@@ -24,6 +25,8 @@ extern char * yytext;
 //extern unsigned char * yytext;
 extern int yyleng;
 extern int inerror;
+
+#include "scanner_lambda_pre.inc"
 
 #ifdef HAVE_OMALLOC
 #undef malloc
@@ -106,20 +109,7 @@ parname        #
 ^[ \r\t\n]*#![^\n]*
 "/*"                     {
                            yy_noeof=noeof_comment;
-                           loop
-                           {
-                             REGISTER int c;
-                             while ( (c = yyinput()) != '*' && c != EOF );
-                             if ( c == '*' )
-                             {
-                               while ( (c = yyinput()) == '*' );
-                               if ( c == '/' ) break; /* found the end */
-                             }
-                             else
-                             {
-                               break;
-                             }
-                           }
+                           yyLambdaSkipBlockComment();
                            yy_noeof=0;
                          }
 while                    { prompt_char='.';
@@ -274,7 +264,7 @@ proc[ \t]+{name}[ \t]*\( {
                            int n = 0;
                            do
                            {
-                             c = yyinput();
+                             c = yyLambdaTrackedInput();
                              if (c == EOF) break;
                              if (n < (int)sizeof(buf)) buf[n++] = (char)c;
                            }
@@ -336,7 +326,7 @@ newline                  {
                              rc = IsCmd((char *)yytext,lvalp->i);
                              if (rc) return rc;
                            }
-                           lvalp->name = omStrDup((char *)yytext);
+                           YY_DUP_SCANNED_IDENTIFIER(lvalp->name);
                            return UNKNOWN_IDENT;
                          }
 
@@ -346,6 +336,9 @@ newline                  {
                            lvalp->i = ch;
                            switch(ch)
                            {
+                             case '(':
+                               YY_LAMBDA_FAST_ORDINARY_PAREN();
+                               return yyLambdaOpeningParenToken(lvalp);
                              /* case '&': */
                              case '|':
                                return LOGIC_OP;
@@ -362,6 +355,8 @@ newline                  {
                             return ch;
                          }
 %%
+
+#include "scanner_lambda.inc"
 
 void * myynewbuffer()
 {
@@ -384,4 +379,11 @@ void myychangebuffer()
   yy_switch_to_buffer(yy_create_buffer(NULL, YY_BUF_SIZE));
 }
 
-void my_yy_flush() { YY_FLUSH_BUFFER;BEGIN(0); }
+void my_yy_flush()
+{
+  if (currentVoice!=NULL)
+    currentVoice->lambda_arrow_state=yyLambdaArrowUnknown;
+  yyLambdaReplayDiscardAll();
+  YY_FLUSH_BUFFER;
+  BEGIN(0);
+}

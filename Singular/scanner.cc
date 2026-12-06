@@ -572,6 +572,7 @@ VAR char *yytext;
 #include "Singular/tok.h"
 #include "Singular/stype.h"
 #include "Singular/ipshell.h"
+#include "Singular/identifier_alloc.h"
 #include "Singular/fevoices.h"
 #include "kernel/oswrapper/feread.h"
 
@@ -584,6 +585,8 @@ EXTERN_VAR char * yytext;
 //extern unsigned char * yytext;
 EXTERN_VAR int yyleng;
 EXTERN_VAR int inerror;
+
+#include "scanner_lambda_pre.inc"
 
 #ifdef HAVE_OMALLOC
 #undef malloc
@@ -669,7 +672,7 @@ extern int yywrap YY_PROTO(( void ));
 #endif
 
 #ifndef YY_NO_UNPUT
-static void yyunput YY_PROTO(( int c, char *buf_ptr ));
+static void yyunput YY_PROTO(( int c, char *buf_ptr )) YY_LAMBDA_OUTLINE;
 #endif
 
 #ifndef yytext_ptr
@@ -1379,7 +1382,7 @@ YY_RULE_SETUP
                              rc = IsCmd((char *)yytext,lvalp->i);
                              if (rc) return rc;
                            }
-                           lvalp->name = omStrDup((char *)yytext);
+                           YY_DUP_SCANNED_IDENTIFIER(lvalp->name);
                            return UNKNOWN_IDENT;
                          }
 	YY_BREAK
@@ -1392,6 +1395,9 @@ YY_RULE_SETUP
                            lvalp->i = ch;
                            switch(ch)
                            {
+                             case '(':
+                               YY_LAMBDA_FAST_ORDINARY_PAREN();
+                               return yyLambdaOpeningParenToken(lvalp);
                              /* case '&': */
                              case '|':
                                return LOGIC_OP;
@@ -2308,6 +2314,8 @@ int main()
 #line 367 "scanner.l"
 
 
+#include "scanner_lambda.inc"
+
 void * myynewbuffer()
 {
   void * oldb = YY_CURRENT_BUFFER;
@@ -2329,4 +2337,11 @@ void myychangebuffer()
   yy_switch_to_buffer(yy_create_buffer(NULL, YY_BUF_SIZE));
 }
 
-void my_yy_flush() { YY_FLUSH_BUFFER;BEGIN(0); }
+void my_yy_flush()
+{
+  if (currentVoice!=NULL)
+    currentVoice->lambda_arrow_state=yyLambdaArrowUnknown;
+  yyLambdaReplayDiscardAll();
+  YY_FLUSH_BUFFER;
+  BEGIN(0);
+}

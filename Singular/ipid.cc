@@ -32,6 +32,7 @@
 #include "Singular/attrib.h"
 #include "Singular/links/silink.h"
 #include "Singular/ipid.h"
+#include "Singular/identifier_alloc.h"
 #include "Singular/blackbox.h"
 #include "Singular/number2.h"
 #include "Singular/htable.h"
@@ -58,6 +59,8 @@ VAR package basePack = NULL;
 VAR idhdl currRingHdl = NULL;
 
 void paCleanUp(package pack);
+
+#include "identifier_alloc.inc"
 
 /*0 implementation*/
 
@@ -178,7 +181,7 @@ void *idrecDataInit(int t)
     case MAP_CMD:
     {
       map m = (map)idInit(1,1);
-      m->preimage = omStrDup(IDID(currRingHdl));
+      m->preimage = iiDupIdentifier(IDID(currRingHdl));
       return (void *)m;
     }
     case STRING_CMD:
@@ -279,12 +282,18 @@ char * idrec::String(BOOLEAN typed)
   return tmp.String(NULL, typed);
 }
 
-idhdl enterid(const char * s, int lev, int t, idhdl* root, BOOLEAN init, BOOLEAN search)
+static idhdl enterid_impl(const char *s, int lev, int t, idhdl* root,
+                          BOOLEAN init, BOOLEAN search,
+                          const BOOLEAN take_ownership)
 {
   if (s==NULL) return NULL;
-  if (root==NULL) return NULL;
+  if (root==NULL)
+  {
+    if (take_ownership) omFreeBinAddr((ADDRESS)s);
+    return NULL;
+  }
   idhdl h;
-  s=omStrDup(s);
+  if (!take_ownership) s=iiDupIdentifier(s);
   // idhdl *save_root=root;
   if (t==PACKAGE_CMD)
   {
@@ -387,6 +396,18 @@ idhdl enterid(const char * s, int lev, int t, idhdl* root, BOOLEAN init, BOOLEAN
     omFreeBinAddr((ADDRESS)s);
     return NULL;
 }
+idhdl enterid(const char *s, int lev, int t, idhdl* root,
+              BOOLEAN init, BOOLEAN search)
+{
+  return enterid_impl(s,lev,t,root,init,search,FALSE);
+}
+
+idhdl enteridOwned(char *s, int lev, int t, idhdl* root,
+                   BOOLEAN init, BOOLEAN search)
+{
+  return enterid_impl(s,lev,t,root,init,search,TRUE);
+}
+
 void killid(const char * id, idhdl * ih)
 {
   if (id!=NULL)
@@ -766,6 +787,7 @@ BOOLEAN piKill(procinfov pi)
       }
       if (pi->data.s.body != NULL) // OB: ????
         omFree((ADDRESS)pi->data.s.body);
+      // iiInitSingularProcinfo keeps these names in omalloc bins.
       if (pi->libname != NULL) // OB: ????
         omFreeBinAddr((ADDRESS)pi->libname);
       if (pi->procname != NULL) // OB: ????
@@ -931,4 +953,3 @@ BOOLEAN iiAlias(leftv p)
   omFreeBin((ADDRESS)h, sleftv_bin);
   return FALSE;
 }
-

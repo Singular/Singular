@@ -29,7 +29,8 @@ enum   feBufferInputs
 {
   BI_stdin = 1,
   BI_buffer,
-  BI_file
+  BI_file,
+  BI_replay
 };
 enum noeof_t
 {
@@ -82,6 +83,7 @@ class Voice
             *       ==1: if (0) processed, execute else
             *       ==2: if (1) processed, else allowed but not executed
             */
+    unsigned char lambda_arrow_state; // scanner cache: unknown/no/maybe
     feBufferTypes   typ;  // buffer type: see BT_..
 
   Voice() { memset(this,0,sizeof(*this));}
