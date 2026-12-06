@@ -22,6 +22,15 @@ libSingulardir = $(libdir)
 
 libSingular_la_CPPFLAGS = ${AM_CPPFLAGS} -DLIBSINGULAR ${PTHREAD_CFLAGS}
 
+# Link the optional Weyl system command after procedure handling.
+if ENABLE_RWBORDER
+system_commands_before_procs =
+system_commands_after_procs = extra.cc
+else
+system_commands_before_procs = extra.cc
+system_commands_after_procs =
+endif
+
 SOURCES = \
    links/asciiLink.cc\
    attrib.cc\
@@ -31,7 +40,7 @@ SOURCES = \
    countedref.cc\
    denom_list.cc\
    eigenval_ip.cc\
-   extra.cc\
+   $(system_commands_before_procs)\
    feOpt.cc\
    fehelp.cc\
    fevoices.cc\
@@ -46,6 +55,7 @@ SOURCES = \
    iplib.cc\
    ipprint.cc\
    ipshell.cc\
+   $(system_commands_after_procs)\
    libparse.cc\
    linearAlgebra_ip.cc\
    lists.cc\
@@ -77,6 +87,7 @@ SOURCES = \
 #   links/slInit_Dynamic.cc
 
 libSingular_la_SOURCES   = $(SOURCES)
+EXTRA_libSingular_la_DEPENDENCIES = Makefile
 
 SingularHEADERS = \
    attrib.h \
