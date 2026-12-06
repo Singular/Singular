@@ -180,7 +180,8 @@ jobs:
               failed_suites+=(Short/scanner_file_io.py)
             fi
 
-            if ! python3 Short/native_compiler_correctness.py --prefix "$prefix"; then
+            # A manually selected PR can predate the native compiler tests.
+            if [[ -f Short/native_compiler_correctness.py ]] && ! python3 Short/native_compiler_correctness.py --prefix "$prefix"; then
               failed=1
               failed_suites+=(Short/native_compiler_correctness.py)
             fi

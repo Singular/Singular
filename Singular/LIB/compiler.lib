@@ -1,5 +1,5 @@
 /////////////////////////////////////////////////////////////////////////////
-version="version compiler.lib 0.2 Oct_2026";
+version="version compiler.lib 0.3 Oct_2026";
 category="Miscellaneous";
 info="
 LIBRARY: compiler.lib  Opt-in native C++ library compiler (experimental)
@@ -8,9 +8,11 @@ PROCEDURES:
  compileLib(library[,load]); compile supported public procedures, optionally load
  compileProc(library,procedure[,load]); compile one transitive closure
  loadCompiled(artifact); load a previously built dynamic module
-NOTE: Originals are never replaced. Native names have prefix c_. Compilation
+NOTE: Originals are never replaced. Generated names have prefix c_. Compilation
 requires Linux, Python 3, a C++ compiler and installed libSingular development
-files. Unsupported public procedures become c_ aliases with a warning.
+files. Unsupported public procedures, including procedures whose generated C++
+source is rejected, become c_ aliases with a warning. These fallbacks are
+ordinary interpreted procedure aliases, not C wrappers.
 ";
 
 proc compilerSetup(string driver, string cache)
@@ -81,7 +83,11 @@ proc compileLib(string library, list #)
 "USAGE: compileLib(library[,load]); library string, load 0 (default) or 1
 RETURN: string, path of the compiled dynamic module
 NOTE: Attempts every public procedure. The printed JSON report lists exports,
-interpreted aliases and cache statistics. Static dependencies stay private.
+native_exports, fallback_exports, compile_failures and cache statistics.
+Fallback exports are LANG_SINGULAR aliases and do not contribute to
+native-wrapper counters. A procedure-object rejection prunes only exports whose
+transitive native closure requires that object; infrastructure and link errors
+still fail the build.
 Original procedures are never replaced; loaded exports have prefix c_."
 {
   return(nativeCompile(library,"",#));
@@ -91,8 +97,10 @@ proc compileProc(string library, string procedure, list #)
 "USAGE: compileProc(library,procedure[,load]); strings, optional load flag
 RETURN: string, path of the compiled dynamic module
 NOTE: Compiles the entire reachable closure, or aliases an unsupported public
-root with a warning. Public compiled helpers are also exported with c_. An
-explicitly selected static root must compile completely."
+root (including a source-local C++ object rejection) with a warning. The
+fallback is a LANG_SINGULAR procedure alias, while runtime fallback counters
+describe only real compiled wrappers. Public compiled helpers are also exported
+with c_. An explicitly selected static root must compile completely."
 {
   if(procedure=="") { ERROR("procedure name must be nonempty"); }
   return(nativeCompile(library,procedure,#));

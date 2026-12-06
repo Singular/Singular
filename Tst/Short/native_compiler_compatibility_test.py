@@ -260,7 +260,7 @@ proc intmatDynamicCast(list source){return(intmat(source[1]));}
                 rejected.generate()
 
     def test_matrix_conversion_runtime_preserves_exact_values_only(self):
-        self.assertEqual(compiler.VERSION, "singular-native-v19")
+        self.assertEqual(compiler.VERSION, "singular-native-v22")
         runtime = (ROOT/"Singular/compiler/native_runtime.h").read_text()
         matrix_argument = runtime[
             runtime.index("class MatrixArgument {"):
@@ -451,6 +451,143 @@ proc indexed(Point point){int result=point[1];return(result);}
             self.assertIn("snative::compare_values", source)
             self.assertNotIn("snative::compare_value_int", source)
 
+    def test_mixed_dynamic_dispatch_is_exact_and_unconstrained_results_reject(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            library = root/"dynamic-overloads.lib"
+            library.write_text('''info="dynamic overload fixture";
+proc listLeft(list fixed,list values)
+{list result=fixed+values[1];return(result);}
+proc listRight(list fixed,list values)
+{list result=values[1]+fixed;return(result);}
+proc numberLeft(number fixed,list values)
+{number result=fixed+values[1];return(result);}
+proc numberRight(number fixed,list values)
+{number result=values[1]+fixed;return(result);}
+proc numberDivideLeft(number fixed,list values)
+{number result=fixed/values[1];return(result);}
+proc numberDivideRight(number fixed,list values)
+{number result=values[1]/fixed;return(result);}
+proc numberCompared(number fixed,list values){return(fixed<values[1]);}
+proc numberComparedRight(number fixed,list values){return(values[1]<fixed);}
+proc indexed(def source,int selector)
+{int result=source[selector];return(result);}
+proc intvecSelected(intvec source,list selectors)
+{intvec result=source[selectors[1]];return(result);}
+proc intvecScalar(intvec source,list selectors)
+{int result=source[selectors[1]];return(result);}
+proc listDynamicSelector(list source,def selector)
+{int result=source[selector];return(result);}
+proc valueDynamicSelector(def source,def selector)
+{int result=source[selector];return(result);}
+proc valueVectorSelector(def source,intvec selector)
+{intvec result=source[selector];return(result);}
+proc parameterSelected(def selector)
+{
+  list xl=ringlist(basering)[1][2];
+  execute("number selectedParameter = "+xl[selector]);
+  number result=selectedParameter;
+  kill selectedParameter;
+  return(result);
+}
+proc listSlot(list target,list fixed,def dynamic)
+{target[1]=fixed+dynamic;return(target);}
+proc unconstrainedList(list fixed,list values){return(fixed+values[1]);}
+proc unconstrainedNumber(number fixed,list values){return(fixed+values[1]);}
+proc unconstrainedIndex(def source,int selector){return(source[selector]);}
+''')
+            expected_helpers = {
+                "listLeft": "snative::binary_list_value",
+                "listRight": "snative::binary_list_value",
+                "numberLeft": "snative::binary_number_value",
+                "numberRight": "snative::binary_number_value",
+                "numberDivideLeft": "snative::binary_number_value",
+                "numberDivideRight": "snative::binary_number_value",
+                "numberCompared": "snative::binary_number_value",
+                "numberComparedRight": "snative::binary_number_value",
+                "indexed": "snative::indexed_value",
+                "intvecSelected": "snative::intvec_select_value",
+                "parameterSelected": "snative::indexed_paramname",
+                "listSlot": "snative::binary_list_value",
+            }
+            for name, helper in expected_helpers.items():
+                closure = compiler.Closure(root/(name+"-cache"), [root])
+                closure.visit(str(library.resolve()), name)
+                closure.generate()
+                source = closure.nodes[(str(library.resolve()), name)]["code"]
+                self.assertIn(helper, source)
+                if name == "numberCompared":
+                    self.assertIn("'<', false, ctx.r", source)
+                if name == "numberComparedRight":
+                    self.assertIn("'<', true, ctx.r", source)
+                if name == "numberDivideLeft":
+                    self.assertIn("'/', false, ctx.r", source)
+                if name == "numberDivideRight":
+                    self.assertIn("'/', true, ctx.r", source)
+                if name == "indexed":
+                    self.assertNotIn("(int)(v_selector)", source)
+                if name == "listSlot":
+                    self.assertIn("snative::list_set_owned(c_target.write()", source)
+                    self.assertNotIn("snative::list_set(c_target.write()", source)
+
+            for name in ("unconstrainedList", "unconstrainedNumber",
+                         "unconstrainedIndex"):
+                closure = compiler.Closure(root/(name+"-cache"), [root])
+                closure.visit(str(library.resolve()), name)
+                with self.assertRaisesRegex(
+                        compiler.CompileError,
+                        "cannot infer one supported static return type"):
+                    closure.generate()
+
+            scalar_selector = compiler.Closure(
+                root/"intvec-scalar-cache", [root])
+            scalar_selector.visit(str(library.resolve()), "intvecScalar")
+            with self.assertRaisesRegex(
+                    compiler.CompileError,
+                    "dynamic intvec selector requires an explicit intvec assignment"):
+                scalar_selector.generate()
+
+            unsafe_selectors = {
+                "listDynamicSelector":
+                    "dynamic index selector requires an explicit intvec assignment",
+                "valueDynamicSelector":
+                    "dynamic index selector requires an explicit intvec assignment",
+                "valueVectorSelector":
+                    "vector-valued indexing requires an explicit intvec assignment",
+            }
+            for name, reason in unsafe_selectors.items():
+                closure = compiler.Closure(root/(name+"-cache"), [root])
+                closure.visit(str(library.resolve()), name)
+                with self.assertRaisesRegex(compiler.CompileError, reason):
+                    closure.generate()
+
+            # The recursive list builder has no dynamic selector.  propagator
+            # uses the narrow paramnames selector contract above; both remain
+            # native while ordinary list/def indexing still aliases.
+            elliptic = ROOT/"Singular/LIB/ellipticcovers.lib"
+            for name in ("permute", "propagator"):
+                closure = compiler.Closure(root/(name+"-cache"),
+                                           [elliptic.parent])
+                closure.visit(str(elliptic.resolve()), name)
+                closure.generate()
+                if name == "propagator":
+                    self.assertIn(
+                        "snative::indexed_paramname",
+                        closure.nodes[(str(elliptic.resolve()), name)]["code"])
+            permute_code = compiler.Closure(
+                root/"permute-code-cache", [elliptic.parent])
+            permute_code.visit(str(elliptic.resolve()), "permute")
+            permute_code.generate()
+            self.assertIn(
+                "snative::binary_list_value",
+                permute_code.nodes[(str(elliptic.resolve()), "permute")]["code"])
+            self.assertIn(
+                "snative::list_set_owned(v_L1",
+                permute_code.nodes[(str(elliptic.resolve()), "permute")]["code"])
+            self.assertNotIn(
+                "snative::list_set(v_L1",
+                permute_code.nodes[(str(elliptic.resolve()), "permute")]["code"])
+
     def test_dynamic_def_is_not_typed_from_procedure_result(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -534,18 +671,40 @@ proc indexed(Point point){int result=point[1];return(result);}
             "needs_ring": True,
         }
         source = compiler.module_source([node], "c_", [])
-        capture = ('snative::SourceProc source_0=snative::native_source('
+        capture = ('snative::SourceProc retained_source_0=snative::native_source('
                    '"/installed/share/singular/LIB/arnold.lib", "monomials");')
         counter = ('if (!api->iiAddCproc("compiled.so", "c_compilerCalls", '
-                   'FALSE, compiled_calls))')
+                   'FALSE, compiler_calls))')
         registration = ('if (!api->iiAddCproc("arnold.lib", "c_monomials", '
                         'FALSE, entry_0))')
+        package_capture = 'entry_package_0=currPack;'
+        retarget = ('snative::retarget_native_top("c_monomials", '
+                    'entry_0, entry_top_0);')
         attach = ('snative::attach_native_source("c_monomials", '
-                  'entry_0, source_0);')
+                  'entry_0, entry_top_0, retained_source_0);')
         self.assertIn(capture, source)
+        release = 'source_0=retained_source_0.release();'
+        attribute_release = ('source_attributes_0='
+                             'retained_source_0.release_attributes();')
+        scope_capture = 'source_scope_0=retained_source_0.call_scope();'
+        self.assertIn(release, source)
+        self.assertIn(attribute_release, source)
+        self.assertIn(scope_capture, source)
         self.assertIn(counter, source)
+        for name in ("compilerNativeCalls", "compilerFallbacks", "compilerErrors"):
+            self.assertIn(f'iiAddCproc("compiled.so", "c_{name}"', source)
         self.assertIn(registration, source)
+        self.assertIn(package_capture, source)
+        self.assertIn(retarget, source)
         self.assertIn(attach, source)
+        self.assertIn(
+            'native_entry_attributes(entry_package_0,"c_monomials",'
+            'entry_0,source_attributes_0)', source)
+        self.assertIn(
+            'native_entry_attributes(basePack,"c_monomials",'
+            'entry_top_0,source_attributes_0)', source)
+        self.assertIn("++fallback_entries; return snative::interpreted_call(",
+                      source)
         self.assertNotIn('iiAddCproc("compiled.so", "c_monomials"', source)
         self.assertNotIn('attach_native_source("c_compilerCalls"', source)
         try_start = source.index("  try {", source.index("int mod_init"))
@@ -553,14 +712,178 @@ proc indexed(Point point){int result=point[1];return(result);}
         prepare = source.index('prepare_native("c_monomials")')
         counter_position = source.index(counter)
         registration_position = source.index(registration)
+        package_capture_position = source.index(package_capture)
+        retarget_position = source.index(retarget)
         attach_position = source.index(attach)
+        attribute_release_position = source.index(attribute_release)
+        scope_capture_position = source.index(scope_capture)
+        release_position = source.index(release)
         self.assertLess(try_start, source.index(capture))
         self.assertLess(source.index(capture), prepare)
         self.assertLess(try_start, counter_position)
         self.assertLess(counter_position, catch_start)
         self.assertLess(prepare, registration_position)
+        self.assertLess(package_capture_position, registration_position)
+        self.assertLess(registration_position, retarget_position)
+        self.assertLess(retarget_position, attach_position)
         self.assertLess(registration_position, attach_position)
+        self.assertLess(attach_position, attribute_release_position)
+        self.assertLess(attribute_release_position, scope_capture_position)
+        self.assertLess(scope_capture_position, release_position)
+        self.assertLess(release_position, catch_start)
         self.assertLess(attach_position, catch_start)
+
+    def test_compile_time_alias_is_a_true_singular_procinfo_alias(self):
+        source = compiler.module_source([], "c_", [{
+            "library": "/installed/share/singular/LIB/example.lib",
+            "procedure": "unsupported",
+        }])
+        self.assertIn(
+            'snative::SourceProc retained_alias_0=snative::alias_source('
+            '"/installed/share/singular/LIB/example.lib", "unsupported");',
+            source)
+        self.assertIn(
+            'snative::install_alias("c_unsupported", retained_alias_0);',
+            source)
+        self.assertIn('snative::check_export("c_unsupported");', source)
+        self.assertNotIn('prepare_native("c_unsupported")', source)
+        self.assertNotIn("alias_entry_0", source)
+        self.assertNotIn("alias_source_0", source)
+        self.assertNotIn("alias_attributes_0", source)
+        self.assertNotIn("alias_scope_0", source)
+        self.assertNotIn('iiAddCproc("example.lib", "c_unsupported"', source)
+        self.assertNotIn('attach_native_source("c_unsupported"', source)
+        self.assertNotIn("snative::interpreted_call", source)
+        self.assertNotIn("++fallback_entries;", source)
+
+    def test_source_local_object_failure_is_classified_and_pruned(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shim = root/"reject-one-procedure"
+            shim.write_text(
+                '#!/bin/sh\n'
+                'printf "%s:1:1: error: injected procedure rejection\\n" "$2" >&2\n'
+                'exit 1\n')
+            shim.chmod(0o755)
+            library = str((root/"fixture.lib").resolve())
+            source = root/"objects"/"badLeaf.cc"
+            target = root/"objects"/"badLeaf.o"
+            bad_leaf = (library, "badLeaf")
+            record = dict(
+                node_key=bad_leaf,
+                node={"path": library, "name": "badLeaf"},
+                task=dict(cache=root/"cache", key="bad-leaf-key",
+                          source=source, target=target, code="invalid generated source\n",
+                          compiler=str(shim), options=[]))
+            rejected = compiler._compile_procedure_task(record)
+            self.assertIsNone(rejected["outcome"])
+            self.assertEqual(rejected["failure"]["stage"], "object-compile")
+            self.assertEqual(rejected["failure"]["procedure"], "badLeaf")
+            self.assertIn("injected procedure rejection",
+                          rejected["failure"]["diagnostic"])
+            self.assertTrue(source.is_file())
+            self.assertFalse(target.exists())
+
+            # The same diagnostic is fatal when compiling the shared entry
+            # wrapper, because that stage intentionally uses compile_object
+            # directly rather than the per-procedure classifier.
+            with self.assertRaises(compiler.CommandError):
+                compiler.compile_object(
+                    root/"entry-cache", "entry-key",
+                    root/"objects"/"entrypoints.cc",
+                    root/"objects"/"entrypoints.o", "invalid entry source\n",
+                    str(shim), [])
+            # Linking is likewise outside the recoverable boundary.
+            with self.assertRaises(compiler.CommandError):
+                compiler.link_module(
+                    root/"link-cache", "link-key", root/"objects"/"module.so",
+                    str(shim), [], [], [], "/usr/bin/false", root)
+
+            hard = compiler.CommandError(
+                [str(shim), "-c", str(source)], 1, b"",
+                b"c++: internal compiler error: injected crash\n")
+            self.assertFalse(compiler._source_local_compile_failure(hard, source))
+            missing_header = compiler.CommandError(
+                [str(shim), "-c", str(source)], 1, b"",
+                (f"{source}:1:10: fatal error: native_runtime.h: "
+                 "No such file or directory\n").encode())
+            self.assertFalse(
+                compiler._source_local_compile_failure(missing_header, source))
+            unanchored = compiler.CommandError(
+                [str(shim), "-c", str(source)], 1, b"",
+                b"c++: error: invalid toolchain option\n")
+            self.assertFalse(compiler._source_local_compile_failure(unanchored, source))
+            echoed_source = compiler.CommandError(
+                [str(shim), "-c", str(source)], 1, b"",
+                (f"+ c++ -c {source}\n"
+                 "c++: error: unrecognized command-line option '-fbad'\n").encode())
+            self.assertFalse(
+                compiler._source_local_compile_failure(echoed_source, source))
+            foreign_primary = compiler.CommandError(
+                [str(shim), "-c", str(source)], 1, b"",
+                (f"driver.cc:1:1: error: toolchain setup rejected the input\n"
+                 f"{source}:2:1: error: generated source rejection\n").encode())
+            self.assertFalse(
+                compiler._source_local_compile_failure(foreign_primary, source))
+            for message in (
+                    "cannot write output: Disk quota exceeded",
+                    "failed to create output file: Operation not permitted",
+                    "error writing temporary file: Broken pipe"):
+                with self.subTest(message=message):
+                    infrastructure = compiler.CommandError(
+                        [str(shim), "-c", str(source)], 1, b"",
+                        f"{source}:1:1: fatal error: {message}\n".encode())
+                    self.assertFalse(compiler._source_local_compile_failure(
+                        infrastructure, source))
+            colored_source_error = compiler.CommandError(
+                [str(shim), "-c", str(source)], 1, b"",
+                (f"\x1b[1m{source.name}:3:7:\x1b[0m "
+                 "\x1b[31merror:\x1b[0m invalid generated expression\n").encode())
+            self.assertTrue(compiler._source_local_compile_failure(
+                colored_source_error, source))
+
+            clean_helper = (library, "cleanHelper")
+            clean_root = (library, "cleanRoot")
+            bad_root = (library, "badRoot")
+            mixed_root = (library, "mixedRoot")
+            nodes = {
+                bad_leaf: {"dependencies": set(), "private": True},
+                clean_helper: {"dependencies": set(), "private": False},
+                clean_root: {"dependencies": {clean_helper}, "private": False},
+                bad_root: {"dependencies": {bad_leaf}, "private": False},
+                mixed_root: {"dependencies": {bad_leaf, clean_helper}, "private": False},
+            }
+            exports = {key: nodes[key] for key in
+                       (clean_helper, clean_root, bad_root, mixed_root)}
+            affected, survivors, required = compiler._object_failure_plan(
+                nodes, exports, {bad_leaf})
+            self.assertEqual(affected, {bad_root: [bad_leaf], mixed_root: [bad_leaf]})
+            self.assertEqual(set(survivors), {clean_helper, clean_root})
+            self.assertEqual(required, {clean_helper, clean_root})
+
+    def test_compile_failure_diagnostics_do_not_change_manifest_identity(self):
+        failure = {
+            "library": "/installed/example.lib", "procedure": "broken",
+            "key": "object-key", "stage": "object-compile", "returncode": 1,
+            "source": "/cache/object-key/broken.cc",
+            "object": "/cache/object-key/broken.o",
+            "diagnostic": "broken.cc:1:1: error: wrapper pid 123 rejected it",
+        }
+        changed_diagnostic = dict(
+            failure,
+            diagnostic="broken.cc:1:1: error: wrapper pid 987 rejected it")
+        arguments = ("module-key", [{"library": failure["library"]}],
+                     [{"procedure": "broken", "stage": "object-compile"}])
+        first = compiler._build_manifest_key(
+            *arguments, [failure])
+        second = compiler._build_manifest_key(
+            *arguments, [changed_diagnostic])
+        self.assertEqual(first, second)
+        self.assertEqual(failure["diagnostic"],
+                         "broken.cc:1:1: error: wrapper pid 123 rejected it")
+        changed_object = dict(failure, key="different-object-key")
+        self.assertNotEqual(
+            first, compiler._build_manifest_key(*arguments, [changed_object]))
 
 
 if __name__ == "__main__":

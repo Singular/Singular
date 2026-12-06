@@ -432,18 +432,18 @@ static proc overloaded(int value) { return(value); }
             counts[path.stem] = len(index["procedures"])
             total += len(index["procedures"])
 
-        self.assertEqual(len(paths), 227)
+        self.assertEqual(len(paths), 228)
         self.assertEqual(set(failures),
                          {"central.lib", "KVequiv.lib", "ncfrac.lib", "ncloc.lib"})
         self.assertIn("expected ';' after LIB declaration", failures["central.lib"])
         self.assertIn("dynamic LIB declaration is unsupported", failures["KVequiv.lib"])
         self.assertIn("duplicate procedure testNcfrac", failures["ncfrac.lib"])
         self.assertIn("duplicate procedure testNcloc", failures["ncloc.lib"])
-        self.assertEqual(len(paths) - len(failures), 223)
-        self.assertEqual(total, 5947)
+        self.assertEqual(len(paths) - len(failures), 224)
+        self.assertEqual(total, 5954)
         self.assertEqual({name: counts[name] for name in (
             "general", "arnold", "arr", "matrix", "primdec", "ring",
-            "freegb", "integralbasis")}, {
+            "freegb", "integralbasis", "rwborder")}, {
                 "general": 22,
                 "arnold": 75,
                 "arr": 100,
@@ -452,6 +452,7 @@ static proc overloaded(int value) { return(value); }
                 "ring": 34,
                 "freegb": 72,
                 "integralbasis": 108,
+            "rwborder": 7,
             })
 
         general = compiler.library_index((library_dir/"general.lib").read_text())

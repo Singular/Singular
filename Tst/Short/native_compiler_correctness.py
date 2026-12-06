@@ -102,6 +102,161 @@ print(native_polyFresh(selected)==Field_boundary::polyFresh(selected));
 print(selected==x2+y);
 ''', "9\n4\n1\n3\n4\n1\n1\n1\n")
 
+        # Mixed static/dynamic arithmetic and indexing must ask a custom
+        # blackbox before applying builtin list/number/index conversions.  The
+        # common builtin cases retain direct fast paths; these calls exercise
+        # the cold exact iiExprArith2 route on private operand copies.
+        dispatch_fixture = directory/"dynamic_dispatch.lib"
+        dispatch_fixture.write_text('''info="native dynamic dispatch fixture";
+static proc mod_init()
+{
+  newstruct("NativeCompilerDispatchBox","int value");
+  system("install","NativeCompilerDispatchBox","+",dispatchAdd,2);
+  system("install","NativeCompilerDispatchBox","/",dispatchDivide,2);
+  system("install","NativeCompilerDispatchBox","<",dispatchLess,2);
+  system("install","NativeCompilerDispatchBox","[",dispatchIndex,2);
+}
+proc dispatchAdd(def left,def right)
+{
+  if(typeof(left)=="NativeCompilerDispatchBox")
+  {
+    if(typeof(right)=="list"){return(list(left.value)+right);}
+    return(number(left.value)+right);
+  }
+  if(typeof(left)=="list"){return(left+list(right.value));}
+  return(left+number(right.value));
+}
+proc dispatchDivide(def left,def right)
+{
+  if(typeof(left)=="NativeCompilerDispatchBox")
+  {return(number(left.value)/right);}
+  return(left/number(right.value));
+}
+proc dispatchLess(def left,def right)
+{
+  if(typeof(left)=="NativeCompilerDispatchBox")
+  {return(left.value<int(right));}
+  return(int(left)<right.value);
+}
+proc dispatchIndex(def source,def selector)
+{
+  if(typeof(source)=="NativeCompilerDispatchBox")
+  {return(source.value+int(selector));}
+  if(typeof(source)=="list")
+  {return(source[selector.value]);}
+  return(intvec(source[selector.value]));
+}
+proc listLeft(list fixed,def dynamic)
+{list result=fixed+dynamic;return(result);}
+proc listRight(list fixed,def dynamic)
+{list result=dynamic+fixed;return(result);}
+proc numberLeft(number fixed,def dynamic)
+{number result=fixed+dynamic;return(result);}
+proc numberRight(number fixed,def dynamic)
+{number result=dynamic+fixed;return(result);}
+proc divideLeft(number fixed,def dynamic)
+{number result=fixed/dynamic;return(result);}
+proc divideRight(number fixed,def dynamic)
+{number result=dynamic/fixed;return(result);}
+proc compareLeft(number fixed,def dynamic){return(fixed<dynamic);}
+proc compareRight(number fixed,def dynamic){return(dynamic<fixed);}
+proc compareAllLeft(number fixed,def dynamic)
+{return(list(fixed<dynamic,fixed<=dynamic,fixed>dynamic,
+                  fixed>=dynamic,fixed==dynamic,fixed!=dynamic));}
+proc compareAllRight(number fixed,def dynamic)
+{return(list(dynamic<fixed,dynamic<=fixed,dynamic>fixed,
+                  dynamic>=fixed,dynamic==fixed,dynamic!=fixed));}
+proc indexedBox(def dynamic,int selector)
+{int result=dynamic[selector];return(result);}
+proc indexedIntvec(intvec source,def selector)
+{intvec result=source[selector];return(result);}
+proc parameterSelected(def selector)
+{
+  list xl=ringlist(basering)[1][2];
+  execute("number selectedParameter = "+xl[selector]);
+  number result=selectedParameter;
+  kill selectedParameter;
+  return(result);
+}
+''')
+        dispatch_entries = ["listLeft", "listRight", "numberLeft",
+                            "numberRight", "divideLeft", "divideRight",
+                            "compareLeft", "compareRight", "compareAllLeft",
+                            "compareAllRight", "indexedBox", "indexedIntvec",
+                            "parameterSelected"]
+        dispatch_module = compile_lib(
+            dispatch_fixture, dispatch_entries,
+            ["--strict", "--export-prefix", "dd_"])
+        dispatch_manifest = json.loads(
+            Path(dispatch_module["manifest"]).read_text())
+        dispatch_code = "\n".join(
+            Path(node["source"]).read_text()
+            for node in dispatch_manifest["procedures"])
+        for helper in ("snative::binary_list_value",
+                       "snative::binary_number_value",
+                       "snative::indexed_value",
+                       "snative::indexed_paramname"):
+            check(helper in dispatch_code, dispatch_code)
+        singular(f'''LIB "{dispatch_fixture}"; LIB "{dispatch_module["module"]}";
+ring dispatchRing=(0,a,b),(x),dp;
+NativeCompilerDispatchBox dispatchBox; dispatchBox.value=7;
+list fixed=list(1,2); number scalar=14;
+int callsBefore=dd_compilerCalls();
+int nativeBefore=dd_compilerNativeCalls();
+int fallbacksBefore=dd_compilerFallbacks();
+int errorsBefore=dd_compilerErrors();
+print(string(dd_listLeft(fixed,dispatchBox))==string(listLeft(fixed,dispatchBox)));
+print(string(dd_listRight(fixed,dispatchBox))==string(listRight(fixed,dispatchBox)));
+print(dd_numberLeft(scalar,dispatchBox)==numberLeft(scalar,dispatchBox));
+print(dd_numberRight(scalar,dispatchBox)==numberRight(scalar,dispatchBox));
+print(dd_divideLeft(scalar,dispatchBox)==divideLeft(scalar,dispatchBox));
+print(dd_divideRight(scalar,dispatchBox)==divideRight(scalar,dispatchBox));
+print(dd_compareLeft(scalar,dispatchBox)==compareLeft(scalar,dispatchBox));
+print(dd_compareRight(scalar,dispatchBox)==compareRight(scalar,dispatchBox));
+number qratFixed=a; number qratDynamic=b;
+print(string(dd_compareAllLeft(qratFixed,qratDynamic))==
+      string(compareAllLeft(qratFixed,qratDynamic)));
+print(string(dd_compareAllRight(qratFixed,qratDynamic))==
+      string(compareAllRight(qratFixed,qratDynamic)));
+print(dd_indexedBox(dispatchBox,4)==indexedBox(dispatchBox,4));
+intvec dispatchVector=11,22,33;
+NativeCompilerDispatchBox indexBox; indexBox.value=2;
+print(dd_indexedIntvec(dispatchVector,indexBox)==
+      indexedIntvec(dispatchVector,indexBox));
+int attributedIndex=3; attrib(attributedIndex,"native_marker",1);
+print(dd_indexedIntvec(dispatchVector,attributedIndex)==
+      indexedIntvec(dispatchVector,attributedIndex));
+intvec attributedIndexes=1,3; attrib(attributedIndexes,"native_marker",1);
+print(string(dd_indexedIntvec(dispatchVector,attributedIndexes))==
+      string(indexedIntvec(dispatchVector,attributedIndexes)));
+print(dd_parameterSelected(1)==parameterSelected(1));
+intvec oneParameter=2;
+print(dd_parameterSelected(oneParameter)==parameterSelected(oneParameter));
+int attributedParameter=2; attrib(attributedParameter,"native_marker",1);
+print(dd_parameterSelected(attributedParameter)==
+      parameterSelected(attributedParameter));
+intvec attributedParameterVector=1;
+attrib(attributedParameterVector,"native_marker",1);
+print(dd_parameterSelected(attributedParameterVector)==
+      parameterSelected(attributedParameterVector));
+NativeCompilerDispatchBox nameBox;nameBox.value=1;
+print(dd_parameterSelected(nameBox)==parameterSelected(nameBox));
+print(dd_compilerCalls()-callsBefore==19);
+print(dd_compilerNativeCalls()-nativeBefore==19);
+print(dd_compilerFallbacks()-fallbacksBefore==0);
+print(dd_compilerErrors()-errorsBefore==0);
+''', "1\n"*23)
+        paramname_error = singular(f'''LIB "{dispatch_fixture}"; LIB "{dispatch_module["module"]}";
+ring dispatchRing=(0,a,b),(x),dp;
+int errorsBefore=dd_compilerErrors();
+dd_parameterSelected(intvec(1,2));
+print("PARAMNAME_SELECTOR_RECOVERY");
+print(dd_compilerErrors()-errorsBefore==1);
+print(dd_parameterSelected(1)==parameterSelected(1));''')
+        check("requires int or one-element intvec" in paramname_error and
+              paramname_error.endswith("PARAMNAME_SELECTOR_RECOVERY\n1\n1\n"),
+              paramname_error)
+
         # Bigints remain a coefficient domain of their own. Exercise exact
         # arguments/results, explicit conversion, Euclidean div/mod, large
         # literals, owned list slots, copy-on-write, and schema fields without
@@ -484,17 +639,26 @@ print(string(ncm)==string(icm) and attrib(ncm[1],"qringNF")==0 and attrib(icm[1]
 print(string(ncs)==string(ics) and attrib(ncs[1],"qringNF")==0 and attrib(ics[1],"qringNF")==0);
 ''', "1\n"*6)
 
-        attributed_intvec_error = singular(f'''LIB "{matrix_fixture}"; LIB "{matrix_module["module"]}";
+        attributed_intvec_fallback = singular(f'''LIB "{matrix_fixture}"; LIB "{matrix_module["module"]}";
 ring attributedIntvecRing=0,(x),dp;
 intmat target[2][2]=1,2,3,4;
 intvec attributed=5,6; attrib(attributed,"native_marker",intvec(7));
-mx_intmatAssignIntvec(target,attributed);
+int callsBefore=mx_compilerCalls();
+int nativeBefore=mx_compilerNativeCalls();
+int fallbacksBefore=mx_compilerFallbacks();
+int errorsBefore=mx_compilerErrors();
+intmat fallbackResult=mx_intmatAssignIntvec(target,attributed);
+intmat sourceResult=intmatAssignIntvec(target,attributed);
+print(string(fallbackResult)==string(sourceResult));
+print(mx_compilerCalls()-callsBefore==1);
+print(mx_compilerNativeCalls()-nativeBefore==0);
+print(mx_compilerFallbacks()-fallbacksBefore==1);
+print(mx_compilerErrors()-errorsBefore==0);
 print("INTVEC_RECOVERY");
 intvec plain=5,6;
 print(string(mx_intmatAssignIntvec(target,plain))==string(intmatAssignIntvec(target,plain)));''')
-        check("plain intvec or int" in attributed_intvec_error and
-              attributed_intvec_error.endswith("INTVEC_RECOVERY\n1\n"),
-              attributed_intvec_error)
+        check(attributed_intvec_fallback == "1\n"*5+"INTVEC_RECOVERY\n1\n",
+              attributed_intvec_fallback)
 
         # Small typed kernels lower directly to public C++ APIs.  The dynamic
         # general.lib routines are specialized only at statically proven call
@@ -706,8 +870,9 @@ print(ns_dynamicValueInt(dynamic)==dynamicValueInt(dynamic));
 NativeCompilerOther other; other.x=7; other.label="abcd";
 ns_pointScore(other);
 print("NOMINAL_RECOVERY"); print(ns_pointScore(point));''')
-        check(nominal_output.startswith("1\n"*20) and
-              "native argument requires newstruct NativeCompilerPoint" in nominal_output and
+        check(nominal_output.startswith("1\n"*21) and
+              "assign NativeCompilerPoint" in nominal_output and
+              "native argument requires newstruct" not in nominal_output and
               nominal_output.endswith("NOMINAL_RECOVERY\n11\n"), nominal_output)
 
         unsafe_nominal = directory/"unsafe_nominal.lib"
@@ -1019,9 +1184,11 @@ proc refProduct(){return(`"VecField"`::productOfRingVars());}
         check("exponent must be non-negative" in failure and failure.endswith("1\n1\n"), failure)
         attributed = singular(f'''LIB "{polys["module"]}";
 ring r=0,(x,y),dp; poly p=x+y; attrib(p,"test",23);
-native_polyIdentity(p);
+int polyFallbacksBefore=native_compilerFallbacks();
+poly q=native_polyIdentity(p);
+print(q==x+y); print(native_compilerFallbacks()-polyFallbacksBefore==1);
 print(p==x+y); print(attrib(p,"test")==23);''')
-        check("attributed poly arguments" in attributed and attributed.endswith("1\n1\n"), attributed)
+        check("attributed poly arguments" not in attributed and attributed=="1\n"*4, attributed)
 
         numbers_fixture = directory/"numbers.lib"
         numbers_fixture.write_text('''proc numIdentity(number a){return(a);}
@@ -1150,7 +1317,10 @@ print("RECOVERED"); print(a==2); print(native_numList(a,list(3,4))==9);
         native_manifest = json.loads(Path(elliptic["manifest"]).read_text())
         native_code = "\n".join(Path(n["source"]).read_text() for n in native_manifest["procedures"])
         check("sn_permute_" in native_code and "sn_propagator_" in native_code and
-              "snative::parameter_number" in native_code and "snative::indexed_number" in native_code and
+              "snative::parameter_number" in native_code and
+              "snative::indexed_value" in native_code and
+              "snative::number_argument" in native_code and
+              "snative::indexed_paramname" in native_code and
               "snative::type_is" in native_code and "snative::type_name" not in native_code and
               "snative::list_set_owned" in native_code and
               not any(s in native_code for s in ["iiExprArith", "iiMake_proc", "iiPStart", "execute("]), native_code)
@@ -1193,6 +1363,18 @@ print("RECOVERED"); print(a==2); print(native_numList(a,list(3,4))==9);
             list_count += 2
         singular(source, "1\n"*list_count)
         number_count += list_count
+        singular(f'''LIB "ellipticcovers.lib"; LIB "{elliptic["module"]}";
+ring propagatorStats=(0,a,b,c),(x,y),dp;
+list points=a,b;
+graph G=makeGraph(list(1,2,3),list(list(1,2),list(2,3),list(1,3)));
+int callsBefore=native_compilerCalls();int nativeBefore=native_compilerNativeCalls();
+int fallbacksBefore=native_compilerFallbacks();int errorsBefore=native_compilerErrors();
+print(native_propagator(points,2)==propagator(points,2));
+print(native_propagator(G,list(0,1,2))==propagator(G,list(0,1,2)));
+print(native_compilerCalls()-callsBefore==2);
+print(native_compilerNativeCalls()-nativeBefore==2);
+print(native_compilerFallbacks()-fallbacksBefore==0);
+print(native_compilerErrors()-errorsBefore==0);''', "1\n"*6)
         errors = singular(f'''LIB "ellipticcovers.lib"; LIB "{elliptic["module"]}";
 ring r=(0,a,b),(x,y),dp;
 native_propagator(list(a,b),-1);
@@ -1371,12 +1553,14 @@ lk_deleteItem(input,0);
 lk_deleteItem(input,3);
 lk_remainderOf(1,0);
 attrib(input,"tag",7);
+int listFallbacksBefore=lk_compilerFallbacks();
 lk_copyList(input);
-print("LIST_RECOVERY"); print(attrib(input,"tag")==7); print(string(input)==saved);
+int listFallbackWorked=lk_compilerFallbacks()-listFallbacksBefore==1;
+print("LIST_RECOVERY"); print(listFallbackWorked); print(attrib(input,"tag")==7); print(string(input)==saved);
 killattrib(input,"tag"); print(string(lk_copyList(input))==saved);
 ''')
-        check("list cleanup test" in rejected and "attributed list values" in rejected and
-              rejected.endswith("LIST_RECOVERY\n1\n1\n1\n") and "signal" not in rejected, rejected)
+        check("list cleanup test" in rejected and "attributed list values" not in rejected and
+              rejected.endswith("LIST_RECOVERY\n1\n1\n1\n1\n") and "signal" not in rejected, rejected)
 
         # Milestone 2: owned intvec values, exact scalar/kernel mappings,
         # heterogeneous list #, and lazy copies for mutated typed parameters.
@@ -1427,9 +1611,12 @@ proc idealColumns(ideal value){return(ncols(value));}
 proc intvecRows(intvec value){return(nrows(value));}
 static proc typedWeightedDegree(poly p,intvec weights){return(deg(p,weights));}
 proc dynamicPolyArgument(list values,intvec weights){return(typedWeightedDegree(values[1],weights));}
-proc dynamicPolyPower(poly base,list exponent){return(base^exponent[1]);}
-proc dynamicNumberPower(number base,list exponent){return(base^exponent[1]);}
-proc dynamicIdealPower(ideal base,list exponent){return(base^exponent[1]);}
+proc dynamicPolyPower(poly base,list exponent)
+{poly result=base^exponent[1];return(result);}
+proc dynamicNumberPower(number base,list exponent)
+{number result=base^exponent[1];return(result);}
+proc dynamicIdealPower(ideal base,list exponent)
+{ideal result=base^exponent[1];return(result);}
 proc pack(list #){return(#);}
 proc packWithLocal(list #){int args=7;return(list(args,#));}
 proc packFromNative(){return(pack(1,"text",list(2,3),3..1));}
@@ -1440,6 +1627,7 @@ proc fixedPackForward(int prefix,list #){return(fixedPack(prefix,#));}
 proc forwardPack(def value){return(pack(value));}
 proc dynamicSelector(intvec input,list selectors){intvec out=input[selectors[1]];return(out);}
 proc dynamicExpressionSelector(intvec input,list selectors){intvec out=(input+1)[selectors[1]];return(out);}
+proc dynamicValueIndex(list values,int position){return(list(values[1][position]));}
 proc packNested(list carrier){return(list(carrier[1][1]));}
 ''')
         typed_entries = ["ivSequence", "ivRepeat", "ivRepeatPrecedence", "ivRepeatWideCount", "ivConstruct", "ivSlice", "ivEmptySlice", "ivDelete", "ivCompare", "intvecIdentity", "dynamicToIntvec",
@@ -1451,7 +1639,7 @@ proc packNested(list carrier){return(list(carrier[1][1]));}
                          "dynamicCompareValues", "dynamicSize", "dynamicDelete", "intSize", "idealColumns", "intvecRows", "dynamicPolyArgument",
                          "dynamicPolyPower", "dynamicNumberPower", "dynamicIdealPower",
                          "pack", "packWithLocal", "packFromNative", "fixedPack", "fixedPackFromNative", "fixedPackListFromNative", "fixedPackForward",
-                         "forwardPack", "dynamicSelector", "dynamicExpressionSelector", "packNested"]
+                         "forwardPack", "dynamicSelector", "dynamicExpressionSelector", "dynamicValueIndex", "packNested"]
         typed = compile_lib(typed_fixture, typed_entries, ["--strict", "--export-prefix", "m2_"])
         typed_manifest = json.loads(Path(typed["manifest"]).read_text())
         typed_code = "\n".join(Path(n["source"]).read_text() for n in typed_manifest["procedures"])
@@ -1478,6 +1666,9 @@ proc packNested(list carrier){return(list(carrier[1][1]));}
               typed_sources["cowPoly"]+typed_sources["cowNumber"]+typed_sources["cowListAppend"])
         check("snative::single_variadic_argument" in typed_sources["forwardPack"],
               typed_sources["forwardPack"])
+        check("snative::indexed_value" in typed_sources["dynamicValueIndex"] and
+              "(int)(v_position)" not in typed_sources["dynamicValueIndex"],
+              typed_sources["dynamicValueIndex"])
         dynamic_variadic = directory/"dynamic_variadic.lib"
         dynamic_variadic.write_text('''proc dynamicFirst(list #){return(#[1]);}
 proc dynamicInt(def value){return(int(value));}
@@ -1489,16 +1680,23 @@ proc listSlotSequence(list L){L[1]=(1,2);return(L);}
 proc mixedSequenceReturn(int b){if(b){return(intvec(3));}return((1,2));}
 proc sequenceIndexSource(intvec v,intvec w){intvec out=(v,w)[1];return(out);}
 proc dynamicNumberReturn(int branch,list values){if(branch){return(number(1));}return(values[1]);}
+proc dynamicScalarSelector(intvec input,list selectors){int result=input[selectors[1]];return(result);}
+proc dynamicListSelector(list input,def selector){int result=input[selector];return(result);}
+proc dynamicValueSelector(def input,def selector){int result=input[selector];return(result);}
+proc dynamicValueVectorSelector(def input,intvec selector){intvec result=input[selector];return(result);}
 ''')
         dynamic_result = compile_lib(dynamic_variadic,
                                      ["dynamicFirst", "dynamicInt", "namedArgs", "nestedInsert", "nestedSelector",
                                       "defSequence", "listSlotSequence", "mixedSequenceReturn", "sequenceIndexSource",
-                                      "dynamicNumberReturn"],
+                                      "dynamicNumberReturn", "dynamicScalarSelector", "dynamicListSelector",
+                                      "dynamicValueSelector", "dynamicValueVectorSelector"],
                                      ["--export-prefix", "m2_"])
         check(dynamic_result["native_exports"]==[] and
               {entry["procedure"] for entry in dynamic_result["aliases"]}==
               {"dynamicFirst", "dynamicInt", "namedArgs", "nestedInsert", "nestedSelector", "defSequence",
-               "listSlotSequence", "mixedSequenceReturn", "sequenceIndexSource", "dynamicNumberReturn"},
+               "listSlotSequence", "mixedSequenceReturn", "sequenceIndexSource", "dynamicNumberReturn",
+               "dynamicScalarSelector", "dynamicListSelector", "dynamicValueSelector",
+               "dynamicValueVectorSelector"},
               dynamic_result)
 
         milestone_count = 0
@@ -1608,6 +1806,7 @@ print(m2_intSize((2147483647+1)*2)==intSize((2147483647+1)*2));
 '''
         milestone_count += 42
         source += 'option(noredefine);\n'
+        source += 'int wideDynamicIndex=65536*65536+1;\n'
         for index, characteristic in enumerate(["0", "7", "(0,a,b)"]):
             source += f'ring m2r{index}={characteristic},(x,y,z),dp;\n'
             source += 'poly p=x2+2*x*y+3;poly savedP=p;number n;number savedN;list L=list(x,"old",3);string savedL=string(L);\n'
@@ -1629,6 +1828,11 @@ print(m2_cowPoly(indexedIdealCarrier[1][1])==cowPoly(indexedIdealCarrier[1][1]))
 print(m2_cowPoly(indexedMap[1])==cowPoly(indexedMap[1]));
 print(m2_cowPoly(3)==cowPoly(3));
 number convertedNumber=3/2;print(m2_cowPoly(convertedNumber)==cowPoly(convertedNumber));
+list dynamicPolyIndex=list(p);list dynamicNumberIndex=list(convertedNumber);
+print(string(m2_dynamicValueIndex(dynamicPolyIndex,wideDynamicIndex))==string(dynamicValueIndex(dynamicPolyIndex,wideDynamicIndex)));
+print(string(m2_dynamicValueIndex(dynamicNumberIndex,wideDynamicIndex))==string(dynamicValueIndex(dynamicNumberIndex,wideDynamicIndex)));
+print(string(m2_dynamicValueIndex(dynamicPolyIndex,wideDynamicIndex))!=string(m2_dynamicValueIndex(dynamicPolyIndex,1)));
+print(string(m2_dynamicValueIndex(dynamicNumberIndex,wideDynamicIndex))!=string(m2_dynamicValueIndex(dynamicNumberIndex,1)));
 bigint convertedBigint=bigint(12345678901234567890);print(m2_cowPoly(convertedBigint)==cowPoly(convertedBigint));
 print(string(m2_dynamicCompareLeft(convertedBigint,2))==string(dynamicCompareLeft(convertedBigint,2)));
 print(string(m2_dynamicCompareRight(2,convertedBigint))==string(dynamicCompareRight(2,convertedBigint)));
@@ -1664,7 +1868,7 @@ list indexedPolyCarrier=list(x); string savedIndexedPolyCarrier=string(indexedPo
 print(m2_cowPoly(indexedPolyCarrier[1])==cowPoly(indexedPolyCarrier[1]));
 print(string(indexedPolyCarrier)==savedIndexedPolyCarrier);
 '''
-            milestone_count += 45
+            milestone_count += 49
             if index==0:
                 source += '''resolution soleResolution=mres(indexedIdeal,0);
 print(string(m2_pack(soleResolution))==string(pack(soleResolution)));
@@ -1697,7 +1901,7 @@ print(string(nativeInserted)==string(referenceInserted));print(string(insertCarr
                 milestone_count += 1
             source += ('kill p,savedP,n,savedN,L,savedL,indexedIdeal,savedIndexedIdeal,'
                        'indexedIdealCarrier,indexedMap,indexedMapCarrier,indexedPolyCarrier,'
-                       'savedIndexedPolyCarrier,convertedNumber,convertedBigint,dynamicPolys,dynamicWeights,dynamicSizedIdeal,insertCarrier,savedCarrier,'
+                       'savedIndexedPolyCarrier,convertedNumber,dynamicPolyIndex,dynamicNumberIndex,convertedBigint,dynamicPolys,dynamicWeights,dynamicSizedIdeal,insertCarrier,savedCarrier,'
                        'referenceInserted,nativeInserted;\n')
         for left, right in [(17,5),(-17,5),(17,-5),(-17,-5)]:
             source += f'print(m2_integerOps({left},{right})==integerOps({left},{right}));\n'
@@ -1772,8 +1976,24 @@ print(string(m2_dynamicFirst("kept dynamic"))==string(dynamicFirst("kept dynamic
 list nestedInput=list(9); print(string(m2_nestedInsert(nestedInput))==string(nestedInsert(nestedInput)));
 intvec nestedVector=10,20; print(m2_nestedSelector(nestedVector)==nestedSelector(nestedVector));
 ring dynamicRing=0,(x),dp; number dynamicNumber=3/2;
-print(m2_dynamicInt(dynamicNumber)==dynamicInt(dynamicNumber));''')
-        check("interpreted alias" in dynamic_output and dynamic_output.endswith("1\n1\n1\n1\n"), dynamic_output)
+print(m2_dynamicInt(dynamicNumber)==dynamicInt(dynamicNumber));
+intvec scalarSource=10,20;list scalarSelectors=list(2);
+int scalarCalls=m2_compilerCalls();int scalarNative=m2_compilerNativeCalls();
+int scalarFallbacks=m2_compilerFallbacks();int scalarErrors=m2_compilerErrors();
+print(m2_dynamicScalarSelector(scalarSource,scalarSelectors)==dynamicScalarSelector(scalarSource,scalarSelectors));
+list listSource=list(10,20);int scalarSelector=2;
+print(m2_dynamicListSelector(listSource,scalarSelector)==dynamicListSelector(listSource,scalarSelector));
+print(m2_dynamicValueSelector(listSource,scalarSelector)==dynamicValueSelector(listSource,scalarSelector));
+intvec vectorSelector=2,1;
+print(m2_dynamicValueVectorSelector(scalarSource,vectorSelector)==dynamicValueVectorSelector(scalarSource,vectorSelector));
+// These four unsupported roots are true LANG_SINGULAR aliases.  They never
+// enter a native wrapper, so compile-time fallback use leaves all wrapper
+// counters unchanged.
+print(m2_compilerCalls()-scalarCalls==0);
+print(m2_compilerNativeCalls()-scalarNative==0);
+print(m2_compilerFallbacks()-scalarFallbacks==0);
+print(m2_compilerErrors()-scalarErrors==0);''')
+        check("interpreted alias" in dynamic_output and dynamic_output.endswith("1\n"*12), dynamic_output)
         undefined_variadic = singular(f'''LIB "{typed["module"]}";
 def undefinedValue; m2_pack(undefinedValue);
 print("VARIADIC_RECOVERY"); print(size(m2_pack(1))==1);''')
@@ -1787,12 +2007,31 @@ print(string(m2_forwardPack(7))==string(forwardPack(7)));''')
               internal_undefined_variadic.endswith("INTERNAL_VARIADIC_RECOVERY\n1\n"),
               internal_undefined_variadic)
         missing_fixed_variadic = singular(f'''LIB "{typed_fixture}"; LIB "{typed["module"]}";
+int fixedFallbacksBefore=m2_compilerFallbacks();
 m2_fixedPack();
+int fixedFallbackWorked=m2_compilerFallbacks()-fixedFallbacksBefore==1;
 print("FIXED_VARIADIC_RECOVERY");
+print(fixedFallbackWorked);
 print(string(m2_fixedPack(7))==string(fixedPack(7)));''')
-        check("native argument" in missing_fixed_variadic and
-              missing_fixed_variadic.endswith("FIXED_VARIADIC_RECOVERY\n1\n"),
+        check("not enough arguments" in missing_fixed_variadic and
+              "native argument" not in missing_fixed_variadic and
+              missing_fixed_variadic.endswith("FIXED_VARIADIC_RECOVERY\n1\n1\n"),
               missing_fixed_variadic)
+        default_variadic = singular(f'''LIB "{typed_fixture}";
+attrib(fixedPack,"default_arg",9);
+LIB "{typed["module"]}";
+list defaultReference=fixedPack(7);
+int defaultCalls=m2_compilerCalls();
+int defaultNative=m2_compilerNativeCalls();
+int defaultFallbacks=m2_compilerFallbacks();
+int defaultErrors=m2_compilerErrors();
+list defaultCompiled=m2_fixedPack(7);
+print(string(defaultCompiled)==string(defaultReference));
+print(m2_compilerCalls()-defaultCalls==1);
+print(m2_compilerNativeCalls()-defaultNative==0);
+print(m2_compilerFallbacks()-defaultFallbacks==1);
+print(m2_compilerErrors()-defaultErrors==0);''')
+        check(default_variadic=="1\n"*5, default_variadic)
         dynamic_selector_error = singular(f'''LIB "{typed["module"]}";
 intvec selectorSource=10,20; list vectorSelector=list(intvec(1,2));
 m2_dynamicExpressionSelector(selectorSource,vectorSelector);
@@ -2080,7 +2319,7 @@ print(attrib(qNative,"qringNF")==attrib(qReference,"qringNF") and attrib(qNative
         rich_unexpected = [line for line in rich_lines if line!="1" and not
                            (line.startswith("// ** redefining rich_dynamic") or
                             (line.startswith("// ** rich_dynamic") and
-                             line.endswith(" is an interpreted alias, not native C++")))]
+                             " is an interpreted alias, not native C++" in line))]
         check(not rich_unexpected and rich_lines.count("1")==rich_count and
               rich_output.count(" is an interpreted alias, not native C++")==3,
               rich_output)
@@ -2158,6 +2397,96 @@ print(string(native_monomialabortstd(I))==string(monomialabortstd(I)));
               flags_warm)
         check(compiler_log.read_text().splitlines()==compiler_commands,
               "warm ABI snapshot invoked the compiler")
+
+        # A normal diagnostic anchored in one generated procedure source is a
+        # procedure-level fallback in non-strict mode.  Preserve unrelated
+        # public helpers and roots, and prune every object whose linked closure
+        # reaches the rejected source.
+        object_failure_fixture = directory/"object-failure.lib"
+        # A public declaration first leaves legacy preamble mode before the
+        # static helper; otherwise a leading `static proc` is documentation in
+        # old-style library headers and would never reach C++ compilation.
+        object_failure_fixture.write_text('''proc cleanHelper(int n){return(n+10);}
+static proc badLeaf(int n){return(n+1);}
+proc badOne(int n){return(badLeaf(n));}
+proc badTwo(int n){return(badLeaf(n)+2);}
+proc mixed(int n){return(badLeaf(n)+cleanHelper(n));}
+proc cleanRoot(int n){return(cleanHelper(n)+1);}
+''')
+        rejected_log = directory/"rejected-objects.log"
+        rejecting_cxx = directory/"reject-bad-leaf-cxx"
+        rejecting_cxx.write_text(
+            '#!/bin/sh\n'
+            'for argument do\n'
+            '  case "$argument" in\n'
+            '    */badLeaf.cc)\n'
+            '      printf "%s:1:1: error: injected procedure rejection\\n" "$argument" >&2\n'
+            '      printf "badLeaf\\n" >> '+shlex.quote(str(rejected_log))+'\n'
+            '      exit 1\n'
+            '      ;;\n'
+            '  esac\n'
+            'done\n'
+            'exec '+shlex.quote(real_cxx)+' "$@"\n')
+        rejecting_cxx.chmod(0o755)
+        rejected = compile_lib(object_failure_fixture, [], ["--cxx", str(rejecting_cxx)])
+        rejected_manifest = json.loads(Path(rejected["manifest"]).read_text())
+        check(set(rejected["native_exports"])==
+              {"native_cleanHelper", "native_cleanRoot"}, rejected)
+        check(set(rejected["fallback_exports"])==
+              {"native_badOne", "native_badTwo", "native_mixed"}, rejected)
+        check({entry["procedure"] for entry in rejected["compile_failures"]}==
+              {"badLeaf"} and
+              rejected["compile_failures"][0]["stage"]=="object-compile",
+              rejected)
+        check({entry["procedure"] for entry in rejected["aliases"]
+               if entry["stage"]=="object-compile"}==
+              {"badOne", "badTwo", "mixed"}, rejected)
+        check({node["procedure"] for node in rejected_manifest["procedures"]}==
+              {"cleanHelper", "cleanRoot"}, rejected_manifest)
+        check(all(entry["caused_by"]==[
+                  {"library": str(object_failure_fixture.resolve()),
+                   "procedure": "badLeaf"}]
+                  for entry in rejected["aliases"]), rejected)
+        rejected_output = singular(f'''LIB "{object_failure_fixture}";
+LIB "{rejected["module"]}";
+print(native_badOne(4)==badOne(4));
+print(native_badTwo(4)==badTwo(4));
+print(native_mixed(4)==mixed(4));
+print(native_cleanHelper(4)==cleanHelper(4));
+print(native_cleanRoot(4)==cleanRoot(4));
+print(native_compilerCalls()); print(native_compilerNativeCalls());
+print(native_compilerFallbacks());
+''')
+        check(rejected_output.count(" is an interpreted alias, not native C++")==3 and
+              rejected_output.endswith("1\n1\n1\n1\n1\n2\n2\n0\n"),
+              rejected_output)
+
+        # Failed objects have no negative cache entry: retry the rejected TU,
+        # while reusing clean objects, the final wrapper, and the linked module.
+        rejected_warm = compile_lib(
+            object_failure_fixture, [], ["--cxx", str(rejecting_cxx)])
+        check(rejected_warm["manifest"]==rejected["manifest"] and
+              rejected_warm["stats"]["objects_compiled"]==0 and
+              rejected_warm["stats"]["modules_linked"]==0 and
+              rejected_warm["stats"]["modules_reused"]==1 and
+              rejected_log.read_text().splitlines()==["badLeaf", "badLeaf"],
+              rejected_warm)
+
+        strict_rejected = subprocess.run(
+            command(object_failure_fixture, [],
+                    ["--cxx", str(rejecting_cxx), "--strict"]),
+            capture_output=True, text=True, timeout=120)
+        check(strict_rejected.returncode!=0 and
+              "generated C++ procedure object compilation failed" in strict_rejected.stderr and
+              "badLeaf" in strict_rejected.stderr, strict_rejected)
+        static_rejected = subprocess.run(
+            command(object_failure_fixture, ["badLeaf"],
+                    ["--cxx", str(rejecting_cxx)]),
+            capture_output=True, text=True, timeout=120)
+        check(static_rejected.returncode!=0 and
+              "affects explicitly selected static procedure" in static_rejected.stderr,
+              static_rejected)
+
         # Damaged cached objects are rebuilt instead of trusted on existence alone.
         helper_object = next(Path(n["object"]) for n in changed_manifest["procedures"] if n["procedure"]=="leaf")
         helper_object.write_bytes(b"not an object file")
@@ -2230,6 +2559,7 @@ proc zGood(int n){return(shared(n)+2);}
         # types other than int at runtime.
         template = compile_lib(ROOT/"Singular/LIB/template.lib", [], ["--export-prefix", "c_"])
         check(set(template["native_exports"])=={"c_mdouble","c_mtriple"} and
+              template["fallback_exports"]==["c_msum"] and
               {entry["procedure"] for entry in template["aliases"]}=={"msum"}, template)
         template_output = singular(f'''LIB "template.lib"; LIB "{template["module"]}";
 print(c_mdouble(21)==mdouble(21)); print(c_mtriple(-7)==mtriple(-7));
@@ -2261,11 +2591,45 @@ proc unsupported(string s){return(decorate(s));}
         check(set(public["exports"])=={"c_entry","c_publicHelper"}, public)
         all_public = compile_lib(partial, [], ["--export-prefix", "c_"])
         check(set(all_public["exports"])==set(public["exports"])|{"c_unsupported"} and
+              all_public["fallback_exports"]==["c_unsupported"] and
               [p["procedure"] for p in all_public["skipped"]]==["unsupported"], all_public)
-        check(all_public["stats"]["objects_compiled"]==1, all_public) # new alias wrapper only
+        check(all_public["stats"]["objects_compiled"]==1, all_public) # module entrypoint only
         strict = subprocess.run(command(partial, [], ["--strict"]), capture_output=True, text=True, timeout=30)
         check(strict.returncode!=0 and "unsupported" in strict.stderr, strict)
         singular(f'LIB "{public["module"]}"; print(c_entry(9)); print(c_publicHelper(4)); print(defined(c_hidden));', "10\n5\n0\n")
+
+        alias_defaults_fixture = directory/"alias_defaults.lib"
+        alias_defaults_fixture.write_text(
+            'proc aliasDefault(string prefix,list #)'
+            '{return(prefix[1,size(prefix)]+"!"+string(#));}\n')
+        alias_defaults = compile_lib(alias_defaults_fixture, [], ["--export-prefix", "c_"])
+        check(alias_defaults["native_exports"]==[] and
+              alias_defaults["fallback_exports"]==["c_aliasDefault"] and
+              [(entry["procedure"],entry["mode"],entry["language"])
+               for entry in alias_defaults["aliases"]]==
+              [("aliasDefault","interpreted-procinfo-alias","LANG_SINGULAR")],
+              alias_defaults)
+        alias_defaults_output = singular(f'''LIB "{alias_defaults_fixture}";
+attrib(aliasDefault,"default_arg",9);
+LIB "{alias_defaults["module"]}";
+string aliasDefaultReference=aliasDefault("kept");
+int aliasCalls=c_compilerCalls();
+int aliasNative=c_compilerNativeCalls();
+int aliasFallbacks=c_compilerFallbacks();
+int aliasErrors=c_compilerErrors();
+print(c_aliasDefault("kept")==aliasDefaultReference);
+print(size(string(c_aliasDefault))>0);
+print(c_compilerCalls()-aliasCalls==0);
+print(c_compilerNativeCalls()-aliasNative==0);
+print(c_compilerFallbacks()-aliasFallbacks==0);
+print(c_compilerErrors()-aliasErrors==0);
+print(attrib(c_aliasDefault,"default_arg")==9);
+attrib(c_aliasDefault,"default_arg",17);
+print(c_aliasDefault("late")=="late!17");
+killattrib(c_aliasDefault,"default_arg");
+print(c_aliasDefault("late")=="late!");''')
+        check("c_aliasDefault is an interpreted alias, not native C++" in alias_defaults_output and
+              alias_defaults_output.endswith("1\n"*9), alias_defaults_output)
 
         # Source-checkout UI, including shell metacharacters in paths. Build-only
         # must not load or rewrite anything, and failures must not load a stale

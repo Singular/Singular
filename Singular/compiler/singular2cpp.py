@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Translate a strict, typed Singular library call closure to native C++.
+"""Translate a typed Singular library call closure to native C++.
 
-No evaluation, interpreter dispatch, or source execution is used by the compiler.
-The typed subset returns int/bigint/intvec/intmat/matrix/poly/number/string/ideal/list and borrows native call arguments.
-Unsupported reachable code is an error, with its complete dependency chain.
+The translator never executes source code. Generated native entries borrow call
+arguments and use the retained interpreted procedure when their checked native
+calling convention does not apply. Unsupported public roots become warned
+LANG_SINGULAR procinfo aliases in non-strict mode. Those aliases bypass native
+entry wrappers and are reported separately from per-call runtime fallbacks.
 """
 
 import argparse
@@ -24,7 +26,7 @@ import sys
 import tempfile
 
 HERE = Path(__file__).resolve().parent
-VERSION = "singular-native-v19"
+VERSION = "singular-native-v22"
 CACHE_FORMAT = "cache-v1"
 ABI_SNAPSHOT_FORMAT = "abi-snapshot-v3"
 ARTIFACT_RECEIPT_FORMAT = "artifact-receipt-v2"
@@ -48,6 +50,8 @@ IDENT = re.compile(r"[A-Za-z][A-Za-z0-9_]*\Z")
 TABLE = HERE/"table.h" if (HERE/"table.h").exists() else HERE.parent/"table.h"
 RESERVED = set(re.findall(r'\{\s*"([A-Za-z][A-Za-z0-9_]*)"', TABLE.read_text()))
 RESERVED.update(("basering", "return", "if", "else", "break", "continue", "for", "while"))
+COMPILER_EXPORTS = ("compilerCalls", "compilerNativeCalls",
+                    "compilerFallbacks", "compilerErrors")
 
 
 def identifier(name):
@@ -56,6 +60,18 @@ def identifier(name):
 
 class CompileError(Exception):
     pass
+
+
+class CommandError(CompileError):
+    """A command which ran to completion but rejected its inputs."""
+
+    def __init__(self, command, returncode, stdout, stderr):
+        self.command = tuple(os.fspath(part) for part in command)
+        self.returncode = returncode
+        self.stdout = stdout
+        self.stderr = stderr
+        super().__init__(shlex.join(self.command)+"\n"+
+                         stderr.decode(errors="replace"))
 
 
 STAT_KEYS = ("libraries_indexed", "procedures_parsed", "objects_compiled",
@@ -1225,7 +1241,7 @@ class Closure:
             proc = self.library(path)["procedures"].get(name)
             if proc is None:
                 raise CompileError(f"procedure {name} not found")
-            if not identifier(name) or name=="compilerCalls":
+            if not identifier(name) or name in COMPILER_EXPORTS:
                 raise CompileError(f"unsupported/reserved procedure name {name}")
             schemas = self.available_newstruct_schemas(path)
             params, nominal_params = signature(proc, schemas, include_nominal=True)
@@ -1307,6 +1323,14 @@ class Closure:
                 # assignment/declaration, handled contextually by the emitter.
                 if "intvec" in indexes:
                     return set()
+                # A def selector can itself be a blackbox with an overloaded
+                # `[` operation.  Its result is not constrained by the static
+                # type of the left operand; typed destinations validate the
+                # result later, while an unconstrained public return must stay
+                # dynamic and therefore fall back instead of acquiring a
+                # guessed native ABI.
+                if "value" in indexes:
+                    return {"value"}
                 return {"poly" if kind in ("poly", "ideal") else "string" if kind=="string"
                         else "value" if kind in ("list", "value") else "int"
                         for kind in infer(tree[1], types, node)}
@@ -1336,6 +1360,13 @@ class Closure:
                 if tree[1] not in ("+", "-", "*", "/", "%", "div", "mod", "^", "**"):
                     return {"int"}
                 left, right = infer(tree[2], types, node), infer(tree[3], types, node)
+                # Blackbox arithmetic is free to return any Singular value.
+                # Do not infer list/number/poly merely from the other operand:
+                # a typed assignment remains compilable and checks the exact
+                # dispatcher result, but an unconstrained return is rejected
+                # and exported as the ordinary interpreted alias.
+                if "value" in left or "value" in right:
+                    return {"value"}
                 if tree[1] in ("^", "**"):
                     return left
                 return {"string" if a==b=="string" else "list" if "list" in (a,b)
@@ -1722,6 +1753,8 @@ class Emitter:
     def intvec_value(self, kind, value):
         if kind == "intvec":
             return value
+        if kind == "value":
+            return self.converted_intvec_argument(value)
         if kind != "int":
             raise CompileError(f"expected intvec or int, got {kind}")
         self.serial += 1
@@ -1861,7 +1894,7 @@ class Emitter:
         self.out(f"snative::List {name}(ctx.r);")
         self.out(f"{name}.reserve({len(args)}L);")
         for index, (kind, value) in enumerate(args, 1):
-            if kind in ("poly", "number", "bigint", "string", "ideal", "matrix", "intmat", "list", "intvec") and value in self.owned:
+            if kind in ("poly", "number", "bigint", "string", "ideal", "matrix", "intmat", "list", "intvec", "value") and value in self.owned:
                 owner = self.owned.pop(value)
                 self.out(f"snative::list_set_owned({name}, {index}L, std::move({owner}), ctx.r);")
             else:
@@ -1933,18 +1966,41 @@ class Emitter:
         kind, vector = self.expr(tree[1])
         index_kind, index = self.expr(tree[2])
         if index_kind == "value":
+            if kind == "paramnames":
+                return self.owned_value(
+                    f"snative::indexed_paramname({vector}, {index}, ctx.r)",
+                    "paramname")
             if kind == "intvec":
                 if not intvec_context:
-                    raise CompileError("dynamic intvec selector requires an explicit intvec assignment")
+                    raise CompileError(
+                        "dynamic intvec selector requires an explicit intvec assignment")
                 named = str(tree[1][0]=="var").lower()
-                return self.temp(f"snative::intvec_select_argument({vector}, {index}, {named})", "intvec")
-            index_kind, index = self.temp(f"snative::int_argument({index})")
+                return self.temp(
+                    f"snative::intvec_select_value({vector}, {index}, {named}, ctx.r)",
+                    "intvec")
+            # A remaining def selector can be an intvec at runtime.  Outside
+            # the exact paramnames and typed-intvec contexts above, that
+            # changes the interpreter's indexing contract and cannot be
+            # preflighted at entry before native side effects begin.  Reject
+            # the whole root so non-strict compilation installs its alias.
+            raise CompileError(
+                "dynamic index selector requires an explicit intvec assignment with a statically typed intvec source")
         if index_kind == "intvec":
             if kind != "intvec" or not intvec_context:
                 raise CompileError("vector-valued indexing requires an explicit intvec assignment")
             if tree[1][0] != "var":
                 raise CompileError("vector-valued indexing requires a named source")
             return self.temp(f"snative::intvec_select({vector}, {index})", "intvec")
+        if kind == "value":
+            if (index_kind not in
+                    ("int", "number", "bigint", "poly", "string", "ideal",
+                     "matrix", "intmat", "list") and
+                    not is_nominal(index_kind)):
+                raise CompileError(
+                    f"unsupported dynamic index selector {index_kind}")
+            selector = self.box(index_kind, index)
+            return self.owned_value(
+                f"snative::indexed_value({vector}, {selector}, ctx.r)")
         if index_kind != "int":
             raise CompileError("vector-valued indexing is not supported yet")
         # jjINDEX_P consumes the full Singular long.  The remaining scalar
@@ -2140,6 +2196,14 @@ class Emitter:
                 comparison = {"<":"'<'", ">":"'>'", "<=":"1", ">=":"2",
                               "==":"3", "!=":"4", "<>":"4"}[operator]
                 return self.temp(f"snative::string_compare({lhs}, {rhs}, {comparison})")
+            if operator=="+" and {lt, rt}=={"list", "value"}:
+                if lt=="value":
+                    dynamic, fixed, dynamic_on_left = lhs, rhs, True
+                else:
+                    dynamic, fixed, dynamic_on_left = rhs, lhs, False
+                return self.owned_value(
+                    f"snative::binary_list_value({fixed}, {dynamic}, "+
+                    f"{str(dynamic_on_left).lower()}, ctx.r)")
             if operator=="+" and "list" in (lt, rt):
                 lhs, rhs = self.list_value(lt,lhs), self.list_value(rt,rhs)
                 owner, values = self.left_owner([lhs, rhs], "list", consume)
@@ -2157,9 +2221,25 @@ class Emitter:
                 if lt=="int" and rt=="value":
                     return self.temp(
                         f"snative::compare_value_int({rhs}, {lhs}, {comparison}, false, ctx.r)")
-            if operator in ("+", "-", "*", "%", "mod", "div", "^", "**"):
+                if {lt, rt}=={"number", "value"}:
+                    if lt=="value":
+                        dynamic, fixed, dynamic_on_left = lhs, rhs, True
+                    else:
+                        dynamic, fixed, dynamic_on_left = rhs, lhs, False
+                    return self.owned_value(
+                        f"snative::binary_number_value({fixed}, {dynamic}, "+
+                        f"{comparison}, {str(dynamic_on_left).lower()}, ctx.r)")
+            if operator in ("+", "-", "*", "/", "%", "mod", "div", "^", "**"):
                 operation = {"mod":"%", "div":"INTDIV_CMD", "**":"^"}.get(operator, operator)
                 operation = operation if operation=="INTDIV_CMD" else repr(operation)
+                if {lt, rt}=={"number", "value"}:
+                    if lt=="value":
+                        dynamic, fixed, dynamic_on_left = lhs, rhs, True
+                    else:
+                        dynamic, fixed, dynamic_on_left = rhs, lhs, False
+                    return self.owned_value(
+                        f"snative::binary_number_value({fixed}, {dynamic}, "+
+                        f"{operation}, {str(dynamic_on_left).lower()}, ctx.r)")
                 if lt=="value" and rt=="int":
                     kind, value = self.owned_value(
                         f"snative::binary_value_int({lhs}, {rhs}, {operation}, true, ctx.r)")
@@ -2763,7 +2843,7 @@ class Emitter:
                         raise CompileError("comma expression list-slot assignment requires interpreted exprlist semantics")
                     value_kind, value = self.expr(tree[2])
                     owner = f"v_{target_name}" if target_name in self.poly_locals else f"c_{target_name}.write()"
-                    if value_kind in ("poly", "number", "bigint", "string", "ideal", "matrix", "intmat", "list", "intvec") and value in self.owned:
+                    if value_kind in ("poly", "number", "bigint", "string", "ideal", "matrix", "intmat", "list", "intvec", "value") and value in self.owned:
                         owned = self.owned.pop(value)
                         self.out(f"snative::list_set_owned({owner}, {index}, std::move({owned}), ctx.r);")
                     else:
@@ -3004,7 +3084,7 @@ def run(command, capture_stderr=False, **kwargs):
     kwargs["env"] = environment
     result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kwargs)
     if result.returncode:
-        raise CompileError(shlex.join(command)+"\n"+result.stderr.decode(errors="replace"))
+        raise CommandError(command, result.returncode, result.stdout, result.stderr)
     return (result.stderr if capture_stderr else result.stdout).decode()
 
 
@@ -5094,6 +5174,148 @@ def _compile_task(task):
     return compile_object(**task)
 
 
+_HARD_OBJECT_COMPILE_FAILURE = re.compile(
+    r"internal compiler error|please submit a (?:full )?bug report|"
+    r"unable to execute|cannot execute|execvp|killed(?: by)? signal|"
+    r"segmentation fault|bus error|core dumped|aborted|stack overflow|"
+    r"out of memory|memory exhausted|cannot allocate memory|"
+    r"no space left on device|permission denied|read-only file system|"
+    r"disk quota exceeded|operation not permitted|device or resource busy|"
+    r"bad file descriptor|stale file handle|file too large|broken pipe|"
+    r"(?:cannot|could not|failed to|unable to) writ(?:e|ing)\b|"
+    r"error writ(?:ing|ten)\b|write error\b|"
+    r"(?:cannot|could not|failed to|unable to) (?:open|create) (?:an? )?"
+    r"(?:output|temporary) (?:file|path)\b|"
+    r"(?:cannot|could not|failed to|unable to) (?:make|create) (?:an? )?"
+    r"temporary\b|"
+    r"too many open files|resource temporarily unavailable|input/output error|"
+    r"text file busy|cannot create temporary|no such file or directory|file not found",
+    re.IGNORECASE)
+
+_ANSI_CONTROL = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+_ERROR_SEVERITY = re.compile(
+    r"(?:^|:\s*)(?:fatal\s+)?error(?:\s+[A-Za-z]+\d+)?:", re.IGNORECASE)
+_SOURCE_ERROR_SUFFIX = re.compile(
+    r"(?:(?::\d+){0,3}|\(\d+(?:,\d+)?\)):\s*"
+    r"(?:fatal\s+)?error(?:\s+[A-Za-z]+\d+)?:", re.IGNORECASE)
+
+
+def _source_error_line(diagnostic, source):
+    """Return the primary error line only when it names this source TU."""
+    source = Path(source)
+    spellings = sorted({str(source), source.name}, key=len, reverse=True)
+    for raw_line in diagnostic.splitlines():
+        line = _ANSI_CONTROL.sub("", raw_line).lstrip()
+        if not _ERROR_SEVERITY.search(line):
+            continue
+        for spelling in spellings:
+            if line.startswith(spelling) and _SOURCE_ERROR_SUFFIX.match(
+                    line[len(spelling):]):
+                return line
+        # The first real error is the primary diagnostic.  A later mention of
+        # the generated source must not turn a driver or dependency failure
+        # into a recoverable procedure failure.
+        return None
+    return None
+
+
+def _source_local_compile_failure(error, source):
+    """Return whether a normal compiler rejection belongs to one procedure TU.
+
+    The downgrade is deliberately narrow.  A compiler which did not run
+    normally, or a diagnostic which is not anchored in the generated source,
+    is a build-infrastructure failure and must remain fatal.
+    """
+    if not isinstance(error, CommandError) or error.returncode != 1:
+        return False
+    diagnostic = _ANSI_CONTROL.sub("", error.stderr.decode(errors="replace"))
+    if _HARD_OBJECT_COMPILE_FAILURE.search(diagnostic):
+        return False
+    return _source_error_line(diagnostic, source) is not None
+
+
+def _compile_procedure_task(record):
+    task = record["task"]
+    try:
+        return dict(node_key=record["node_key"],
+                    outcome=compile_object(**task), failure=None)
+    except CommandError as exc:
+        if not _source_local_compile_failure(exc, task["source"]):
+            raise
+        diagnostic = exc.stderr.decode(errors="replace").strip()
+        # A driver can echo the random unique output filename even for a
+        # source diagnostic. Normalize it to the content-addressed target so
+        # repeated failed builds produce identical manifests.
+        for index, argument in enumerate(exc.command):
+            if index and exc.command[index-1] == "-o":
+                diagnostic = diagnostic.replace(argument, str(task["target"]))
+        failure = dict(library=record["node"]["path"],
+                       procedure=record["node"]["name"],
+                       key=task["key"], stage="object-compile",
+                       source=str(task["source"]), object=str(task["target"]),
+                       returncode=exc.returncode, diagnostic=diagnostic[:16384])
+        return dict(node_key=record["node_key"], outcome=None, failure=failure)
+
+
+def _compile_failure_manifest_identity(failures):
+    """Return stable failure facts, excluding nondeterministic diagnostics."""
+    fields = ("library", "procedure", "key", "stage", "returncode")
+    identity = [{field: failure[field] for field in fields} for failure in failures]
+    return sorted(identity, key=lambda failure: tuple(
+        str(failure[field]) for field in fields))
+
+
+def _build_manifest_key(module_id, requested, skipped, compile_failures):
+    return digest([module_id, requested, skipped,
+                   _compile_failure_manifest_identity(compile_failures)])
+
+
+def _transitive_node_keys(nodes, starting):
+    pending = list(sorted(starting, reverse=True))
+    reached = set()
+    while pending:
+        key = pending.pop()
+        if key in reached:
+            continue
+        if key not in nodes:
+            raise CompileError(f"missing generated dependency {key[0]}::{key[1]}")
+        reached.add(key)
+        pending.extend(sorted(nodes[key]["dependencies"], reverse=True))
+    return reached
+
+
+def _object_failure_plan(nodes, exports, failed_keys):
+    """Partition exports after source-local procedure object failures."""
+    failed_keys = set(failed_keys)
+    reachable = _transitive_node_keys(nodes, exports)
+    unexplained = failed_keys-reachable
+    if unexplained:
+        key = sorted(unexplained)[0]
+        raise CompileError(f"failed generated object is outside all exports: "
+                           f"{key[0]}::{key[1]}")
+    affected = {}
+    for key in sorted(exports):
+        causes = sorted(_transitive_node_keys(nodes, [key]) & failed_keys)
+        if causes:
+            affected[key] = causes
+    survivors = {key: exports[key] for key in sorted(exports) if key not in affected}
+    required = _transitive_node_keys(nodes, survivors)
+    if required & failed_keys:
+        raise CompileError("failed generated object remained in the linked closure")
+    return affected, survivors, required
+
+
+def _object_failure_message(failures):
+    lines = ["generated C++ procedure object compilation failed"]
+    for failure in sorted(failures,
+                          key=lambda entry: (entry["library"], entry["procedure"])):
+        lines.append(f"{failure['library']}::{failure['procedure']} "
+                     f"(compiler exit {failure['returncode']}):")
+        diagnostic = failure["diagnostic"] or "compiler produced no diagnostic"
+        lines.extend("  "+line for line in diagnostic.splitlines())
+    return "\n".join(lines)
+
+
 def link_module(cache, key, target, compiler, options, objects, libraries,
                 ldd, working_directory):
     with key_lock(cache, "module", key):
@@ -5113,36 +5335,65 @@ def link_module(cache, key, target, compiler, options, objects, libraries,
 
 def module_source(roots, export_prefix, aliases):
     lines = ['#include "native_runtime.h"'] + [declaration(n)+";" for n in roots]
-    lines += ["static unsigned long compiled_entries=0;",
-              "static BOOLEAN compiled_calls(leftv result, leftv args) {",
-              '  if (args!=NULL) { WerrorS("compilerCalls expects no arguments"); return TRUE; }',
-              "  result->rtyp=INT_CMD; result->data=(void*)compiled_entries; return FALSE;", "}"]
+    lines += ["static unsigned long compiler_entries=0;",
+              "static unsigned long native_entries=0;",
+              "static unsigned long fallback_entries=0;",
+              "static unsigned long native_errors=0;"]
+    counters = [("compiler_calls", "compilerCalls", "compiler_entries"),
+                ("compiler_native_calls", "compilerNativeCalls", "native_entries"),
+                ("compiler_fallbacks", "compilerFallbacks", "fallback_entries"),
+                ("compiler_errors", "compilerErrors", "native_errors")]
+    for function, public, value in counters:
+        lines += [f"static BOOLEAN {function}(leftv result, leftv args) {{",
+                  f'  if (args!=NULL) {{ WerrorS("{public} expects no arguments"); return TRUE; }}',
+                  f"  result->rtyp=INT_CMD; result->data=(void*){value}; return FALSE;", "}"]
+    for i, _ in enumerate(roots):
+        lines += [f"static procinfov source_{i}=nullptr;",
+                  f"static attr source_attributes_{i}=nullptr;",
+                  f"static package source_scope_{i}=nullptr;",
+                  f"static package entry_package_{i}=nullptr;"]
     for i, node in enumerate(roots):
-        lines += [f"static BOOLEAN entry_{i}(leftv result, leftv args) {{", "  try {"]
+        exported = export_prefix+node["name"]
+        lines += [f"static BOOLEAN entry_body_{i}(leftv result, leftv args, attr call_attributes);",
+                  f"static BOOLEAN entry_{i}(leftv result, leftv args) {{",
+                  f"  attr call_attributes=snative::native_entry_attributes(entry_package_{i},{json.dumps(exported)},entry_{i},source_attributes_{i});",
+                  f"  return entry_body_{i}(result,args,call_attributes);",
+                  "}",
+                  f"static BOOLEAN entry_top_{i}(leftv result, leftv args) {{",
+                  f"  attr call_attributes=snative::native_entry_attributes(basePack,{json.dumps(exported)},entry_top_{i},source_attributes_{i});",
+                  f"  return entry_body_{i}(result,args,call_attributes);",
+                  "}",
+                  f"static BOOLEAN entry_body_{i}(leftv result, leftv args, attr call_attributes) {{",
+                  "  ++compiler_entries;",
+                  "  bool native_started=false;",
+                  "  try {",
+                  "    snative::PreflightErrors preflight;"]
         if node["needs_ring"]:
             lines += ["    if (currRing==NULL) throw std::runtime_error(\"native entry requires a basering\");"]
         lines += ["    leftv arg=args;"]
         values = []
         for j, (kind, _) in enumerate(node["params"]):
             if kind == "varargs":
-                lines += [f"    snative::List a{j}_owner=snative::arguments_list(arg,currRing);",
+                lines += ["    if (arg==nullptr && snative::has_default_argument(call_attributes))",
+                          '      throw std::runtime_error("default optional argument requires the interpreter");',
+                          f"    snative::List a{j}_owner=snative::arguments_list(arg,currRing);",
                           f"    lists a{j}=a{j}_owner.get();", "    arg=nullptr;"]
                 values.append(f"a{j}")
                 continue
+            lines += ['    if (arg==NULL) throw std::runtime_error("native entry argument count mismatch");']
             if kind == "bigint":
                 lines += [f"    snative::BigintArgument a{j}(arg,currRing);",
-                          "    if (errorreported) return TRUE;", "    arg=arg->next;"]
+                          "    if (errorreported) throw snative::ReportedInterpreterError();", "    arg=arg->next;"]
                 values.append(f"a{j}.get()")
                 continue
             if kind == "number":
                 lines += [f"    snative::NumberArgument a{j}(arg,currRing);",
-                          "    if (errorreported) return TRUE;", "    arg=arg->next;"]
+                          "    if (errorreported) throw snative::ReportedInterpreterError();", "    arg=arg->next;"]
                 values.append(f"a{j}.get()")
                 continue
             if kind == "list":
-                helper = "plain_list_argument" if node["result"]=="list" else "list_argument"
-                lines += [f"    lists a{j}=snative::{helper}(arg);", "    arg=arg->next;"]
-                values.append(f"a{j}")
+                lines += [f"    snative::ListArgument a{j}(arg,currRing);", "    arg=arg->next;"]
+                values.append(f"a{j}.get()")
                 continue
             if is_nominal(kind):
                 lines += [
@@ -5202,42 +5453,56 @@ def module_source(roots, export_prefix, aliases):
                       f'      throw std::runtime_error("native argument {j+1} requires {kind}; got token " + std::to_string({argument}==NULL ? -1 : {argument}->Typ()) + ({argument}!=NULL && {argument}->e!=NULL ? " (indexed value)" : ""));',
                       *([f'    if (snative::metadata({argument})) throw std::runtime_error("attributed int arguments are unsupported");'] if kind=="int" else []),
                       f"    {cpp_type(kind)} a{j}=({cpp_type(kind)}){argument}->Data();",
-                      "    if (errorreported) return TRUE;",
+                      "    if (errorreported) throw snative::ReportedInterpreterError();",
                       "    arg=arg->next;"]
             values.append(f"a{j}")
         lines += ['    if (arg!=NULL) throw std::runtime_error("native entry argument count mismatch");',
+                  "    preflight.finish();",
+                  "    native_started=true;",
                   "    snative::Context ctx(currRing);",
-                  "    ++compiled_entries;",
                   "    "+(owned_type(node["result"]) or "const long")+" value="+node["symbol"]+"("+", ".join(["ctx"]+values)+");",
-                  "    if (errorreported) return TRUE;",
+                  "    if (errorreported) throw snative::ReportedInterpreterError();",
                   "    if (sLastPrinted.rtyp!=0) sLastPrinted.CleanUp();",
                   ("    result->rtyp=INT_CMD; result->data=(void*)value;" if node["result"]=="int" else
                    "    value.release_to(result);" if is_nominal(node["result"]) else
                    (f"    result->rtyp={node['result'].upper()}_CMD; result->flag=value.flags(); result->attribute=value.release_attributes(); result->data=(void*)value.release();"
                     if node["result"] in ("ideal", "matrix", "intmat") else
                   f"    result->rtyp={node['result'].upper()}_CMD; result->data=(void*)value.release();")),
+                  "    ++native_entries;",
                   "    return FALSE;",
-                  "  } catch (const snative::ReportedInterpreterError &) { return TRUE; }",
-                  "  catch (const std::exception &e) { WerrorS(e.what()); return TRUE; }", "}"]
+                  "  } catch (const std::bad_alloc &e) {",
+                  "    ++native_errors; WerrorS(e.what()); return TRUE;",
+                  "  } catch (const snative::ReportedInterpreterError &) {",
+                  f"    if (!native_started) {{ ++fallback_entries; return snative::interpreted_call(source_{i},call_attributes,source_scope_{i},result,args); }}",
+                  "    ++native_errors; return TRUE;",
+                  "  } catch (const std::exception &e) {",
+                  f"    if (!native_started) {{ ++fallback_entries; return snative::interpreted_call(source_{i},call_attributes,source_scope_{i},result,args); }}",
+                  "    ++native_errors; WerrorS(e.what()); return TRUE;",
+                  "  }", "}"]
     lines += ['extern "C" __attribute__((visibility("default"))) int mod_init(SModulFunctions *api) {']
     lines += ["  try {"]
-    native_names = [export_prefix+"compilerCalls"]+[export_prefix+n["name"] for n in roots]
+    native_names = [export_prefix+public for _, public, _ in counters]
+    native_names += [export_prefix+n["name"] for n in roots]
+    alias_names = [export_prefix+alias["procedure"] for alias in aliases]
     for i, alias in enumerate(aliases):
-        lines.append(f"    procinfov alias_{i}=snative::alias_source("+
+        lines.append(f"    snative::SourceProc retained_alias_{i}=snative::alias_source("+
                      json.dumps(alias["library"])+", "+json.dumps(alias["procedure"])+");")
     for i, node in enumerate(roots):
-        lines.append(f"    snative::SourceProc source_{i}=snative::native_source("+
+        lines.append(f"    snative::SourceProc retained_source_{i}=snative::native_source("+
                      json.dumps(node["path"])+", "+json.dumps(node["name"])+");")
-    for name in native_names+[export_prefix+a["procedure"] for a in aliases]:
+    for name in native_names+alias_names:
         lines.append("    snative::check_export("+json.dumps(name)+");")
     for name in native_names:
         lines.append("    snative::prepare_native("+json.dumps(name)+");")
     for i, alias in enumerate(aliases):
-        lines.append("    snative::install_alias("+json.dumps(export_prefix+alias["procedure"])+f", alias_{i});")
-    counter = export_prefix+"compilerCalls"
-    lines.append("    if (!api->iiAddCproc(\"compiled.so\", "+json.dumps(counter)+
-                 ", FALSE, compiled_calls)) throw std::runtime_error("+
-                 json.dumps("cannot register native entry "+counter)+");")
+        exported = export_prefix+alias["procedure"]
+        lines.append("    snative::install_alias("+json.dumps(exported)+
+                     f", retained_alias_{i});")
+    for function, public, _ in counters:
+        counter = export_prefix+public
+        lines.append("    if (!api->iiAddCproc(\"compiled.so\", "+json.dumps(counter)+
+                     f", FALSE, {function})) throw std::runtime_error("+
+                     json.dumps("cannot register native entry "+counter)+");")
     for i, node in enumerate(roots):
         # Keep the source library identity in procinfo.  Singular's `example`
         # command follows this field to find the original procedure help; a
@@ -5245,12 +5510,22 @@ def module_source(roots, export_prefix, aliases):
         # procedure try to open a nonexistent library.
         origin = Path(node["path"]).name
         exported = export_prefix+node["name"]
+        lines.append(f"    entry_package_{i}=currPack;")
         lines.append("    if (!api->iiAddCproc("+json.dumps(origin)+", "+
                      json.dumps(exported)+f", FALSE, entry_{i})) "+
                      "throw std::runtime_error("+
                      json.dumps("cannot register native entry "+exported)+");")
+        lines.append("    snative::retarget_native_top("+json.dumps(exported)+
+                     f", entry_{i}, entry_top_{i});")
         lines.append("    snative::attach_native_source("+json.dumps(exported)+
-                     f", entry_{i}, source_{i});")
+                     f", entry_{i}, entry_top_{i}, retained_source_{i});")
+        # The entry wrapper needs the exact source for as long as the module is
+        # loaded.  Avoid a global C++ owner (its destructor can run after the
+        # interpreter has torn down procinfo state); intentionally transfer the
+        # retained procinfo to the module-lifetime raw pointer instead.
+        lines.append(f"    source_attributes_{i}=retained_source_{i}.release_attributes();")
+        lines.append(f"    source_scope_{i}=retained_source_{i}.call_scope();")
+        lines.append(f"    source_{i}=retained_source_{i}.release();")
     lines += ['  } catch (const std::exception &e) { WerrorS(e.what()); return MAX_TOK; }']
     lines += ["  return MAX_TOK;", "}"]
     return "\n".join(lines)+"\n"
@@ -5304,9 +5579,11 @@ def build(args):
             root_keys.append((node["path"], node["name"]))
         except CompileError as exc:
             source_proc = library_index_value["procedures"].get(name)
-            if args.strict or source_proc is None or source_proc["private"] or name=="compilerCalls":
+            if args.strict or source_proc is None or source_proc["private"] or name in COMPILER_EXPORTS:
                 raise
-            skipped.append(dict(library=path, procedure=name, reason=str(exc), mode="interpreted-alias"))
+            skipped.append(dict(library=path, procedure=name, reason=str(exc),
+                                mode="interpreted-procinfo-alias",
+                                language="LANG_SINGULAR", stage="analysis"))
         finally:
             add_stats(stats, closure.stats)
     if not root_keys and not skipped:
@@ -5325,7 +5602,7 @@ def build(args):
     compiler = configuration["compiler"]
     options = configuration["compile_options"]
     identities = configuration["identities"]
-    objects, manifest_nodes, tasks = [], [], []
+    node_builds, tasks = {}, []
     for key, node in sorted(nodes.items()):
         dependencies = [nodes[dependency] for dependency in sorted(node["dependencies"])]
         code = '#include "native_runtime.h"\n' + "\n".join(declaration(dep)+";" for dep in dependencies)
@@ -5334,27 +5611,64 @@ def build(args):
         object_directory = cache/"objects"/object_id
         source = object_directory/(node["name"]+".cc")
         obj = object_directory/(node["name"]+".o")
-        tasks.append(dict(cache=cache, key=object_id, source=source, target=obj, code=code,
-                          compiler=compiler, options=options))
-        objects.append(obj)
-        manifest_nodes.append(dict(library=node["path"], procedure=node["name"],
-                                   symbol=node["symbol"], result=node["result"], private=node["private"],
-                                   parameters=node["params"], nominal_parameters=node.get("nominal_params", {}),
-                                   source=str(source), object=str(obj),
-                                   key=object_id, dependencies=[dep["symbol"] for dep in dependencies]))
+        task = dict(cache=cache, key=object_id, source=source, target=obj, code=code,
+                    compiler=compiler, options=options)
+        manifest_node = dict(library=node["path"], procedure=node["name"],
+                             symbol=node["symbol"], result=node["result"], private=node["private"],
+                             parameters=node["params"], nominal_parameters=node.get("nominal_params", {}),
+                             source=str(source), object=str(obj),
+                             key=object_id, dependencies=[dep["symbol"] for dep in dependencies])
+        record = dict(node_key=key, node=node, task=task, manifest=manifest_node)
+        node_builds[key] = record
+        tasks.append(record)
+
+    # Procedure translation units are the only recoverable C++ build stage.
+    # A normal, source-anchored rejection can be mapped back to all public
+    # exports whose closures need it. Entry-wrapper and link failures are not
+    # procedure-specific and remain fatal below.
+    with ThreadPoolExecutor(max_workers=args.jobs) as executor:
+        procedure_outcomes = list(executor.map(_compile_procedure_task, tasks))
+    successful_outcomes = [entry["outcome"] for entry in procedure_outcomes
+                           if entry["outcome"] is not None]
+    stats["objects_compiled"] += successful_outcomes.count("compiled")
+    stats["objects_reused"] += successful_outcomes.count("reused")
+    compile_failures = sorted(
+        [entry["failure"] for entry in procedure_outcomes if entry["failure"] is not None],
+        key=lambda entry: (entry["library"], entry["procedure"]))
+    failed_keys = {entry["node_key"] for entry in procedure_outcomes
+                   if entry["failure"] is not None}
+    affected, surviving_exports, required_keys = _object_failure_plan(
+        nodes, exports, failed_keys)
+    if compile_failures and args.strict:
+        raise CompileError(_object_failure_message(compile_failures))
+    static_failures = [key for key in affected if exports[key]["private"]]
+    if static_failures:
+        selected = ", ".join(f"{key[0]}::{key[1]}" for key in sorted(static_failures))
+        raise CompileError("generated C++ object failure affects explicitly selected "
+                           f"static procedure(s): {selected}\n"+
+                           _object_failure_message(compile_failures))
+    for key, causes in sorted(affected.items()):
+        node = exports[key]
+        cause_text = ", ".join(f"{cause[0]}::{cause[1]}" for cause in causes)
+        skipped.append(dict(
+            library=node["path"], procedure=node["name"],
+            reason="generated C++ object compilation failed in native closure: "+cause_text,
+            mode="interpreted-procinfo-alias", language="LANG_SINGULAR",
+            stage="object-compile",
+            caused_by=[dict(library=cause[0], procedure=cause[1]) for cause in causes]))
+    skipped.sort(key=lambda entry: (entry["library"], entry["procedure"], entry["stage"]))
+    exports = surviving_exports
+    roots = [exports[key] for key in sorted(exports)]
+    objects = [node_builds[key]["task"]["target"] for key in sorted(required_keys)]
+    manifest_nodes = [node_builds[key]["manifest"] for key in sorted(required_keys)]
+
     wrapper = module_source(roots, args.export_prefix, skipped)
     wrapper_id = digest([CACHE_FORMAT, identities["compile"], wrapper])
     wrapper_directory = cache/"objects"/wrapper_id
     entry_source, entry_object = wrapper_directory/"entrypoints.cc", wrapper_directory/"entrypoints.o"
-    tasks.append(dict(cache=cache, key=wrapper_id, source=entry_source, target=entry_object,
-                      code=wrapper, compiler=compiler, options=options))
-
-    # executor.map retains task order, so diagnostics and statistics are
-    # deterministic even though independent compilers run concurrently.
-    with ThreadPoolExecutor(max_workers=args.jobs) as executor:
-        outcomes = list(executor.map(_compile_task, tasks))
-    stats["objects_compiled"] += outcomes.count("compiled")
-    stats["objects_reused"] += outcomes.count("reused")
+    wrapper_outcome = compile_object(
+        cache, wrapper_id, entry_source, entry_object, wrapper, compiler, options)
+    stats["objects_compiled" if wrapper_outcome=="compiled" else "objects_reused"] += 1
 
     object_keys = [entry["key"] for entry in manifest_nodes]+[wrapper_id]
     module_id = digest([CACHE_FORMAT, identities["link"], identities["runtime"],
@@ -5367,13 +5681,20 @@ def build(args):
                           configuration["request"]["working_directory"])
     stats["modules_linked" if outcome=="linked" else "modules_reused"] += 1
     build_id = digest([identities["compile"], identities["link"], identities["runtime"]])
+    names = [node["name"] for node in roots]+[entry["procedure"] for entry in skipped]
+    fallback_exports = [args.export_prefix+entry["procedure"] for entry in skipped]
     manifest = dict(format=VERSION, cache_format=CACHE_FORMAT, module=str(module), build=build_id,
                     abi=identities, exports=[args.export_prefix+name for name in names],
                     native_exports=[args.export_prefix+node["name"] for node in roots],
-                    aliases=skipped, procedures=manifest_nodes,
-                    counter=args.export_prefix+"compilerCalls", requested=requested, skipped=skipped,
+                    fallback_exports=fallback_exports, aliases=skipped,
+                    compile_failures=compile_failures,
+                    procedures=manifest_nodes,
+                    counter=args.export_prefix+"compilerCalls",
+                    counters={name: args.export_prefix+name for name in COMPILER_EXPORTS},
+                    requested=requested, skipped=skipped,
                     entry_source=str(entry_source), entry_object=str(entry_object))
-    manifest_key = digest([module_id, requested, skipped])
+    manifest_key = _build_manifest_key(
+        module_id, requested, skipped, compile_failures)
     manifest_path = directory/("manifest_"+manifest_key[:16]+".json")
     with key_lock(cache, "manifest", manifest_key):
         try:
@@ -5383,9 +5704,12 @@ def build(args):
         if current != manifest:
             save_json(manifest_path, manifest)
     return dict(module=str(module), manifest=str(manifest_path), exports=manifest["exports"],
-                native_exports=manifest["native_exports"], aliases=skipped, skipped=skipped,
+                native_exports=manifest["native_exports"],
+                fallback_exports=manifest["fallback_exports"],
+                aliases=skipped, skipped=skipped, compile_failures=compile_failures,
                 warnings=["WARNING: "+args.export_prefix+entry["procedure"]+
-                          " is an interpreted alias, not native C++" for entry in skipped],
+                          " is an interpreted alias, not native C++ "
+                          "(LANG_SINGULAR procinfo alias)" for entry in skipped],
                 stats=stats)
 
 

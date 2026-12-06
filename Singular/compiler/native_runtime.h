@@ -18,30 +18,58 @@
 #include <vector>
 #include <string>
 #include <initializer_list>
+#include <new>
 
 // Exported direct newstruct kernel; the public header keeps descriptors opaque.
 BOOLEAN newstruct_Op2(int, leftv, leftv, leftv);
 
 namespace snative {
+// Marks an error already diagnosed by an interpreter kernel. Native entry
+// wrappers must not add a second, less useful diagnostic.
+struct ReportedInterpreterError {};
+
 class SourceProc {
   procinfov value;
+  attr attributes;
+  package scope;
 public:
-  explicit SourceProc(procinfov source=nullptr)
-    : value(source==nullptr ? nullptr : piCopy(source)) {}
-  ~SourceProc() { if (value!=nullptr) piKill(value); }
+  explicit SourceProc(procinfov source=nullptr, attr source_attributes=nullptr,
+                      package source_scope=nullptr)
+    : value(source==nullptr ? nullptr : piCopy(source)),
+      attributes(source_attributes==nullptr ? nullptr : source_attributes->Copy()),
+      scope(source_scope) {}
+  ~SourceProc() {
+    if (value!=nullptr) piKill(value);
+    if (attributes!=nullptr) attributes->killAll(currRing);
+  }
   SourceProc(const SourceProc &)=delete;
   SourceProc &operator=(const SourceProc &)=delete;
-  SourceProc(SourceProc &&source) noexcept: value(source.release()) {}
+  SourceProc(SourceProc &&source) noexcept
+    : value(source.release()), attributes(source.release_attributes()),
+      scope(source.scope) {}
   SourceProc &operator=(SourceProc &&source) noexcept {
     if (this!=&source) {
       procinfov replacement=source.release();
+      attr replacement_attributes=source.release_attributes();
       if (value!=nullptr) piKill(value);
+      if (attributes!=nullptr) attributes->killAll(currRing);
       value=replacement;
+      attributes=replacement_attributes;
+      scope=source.scope;
     }
     return *this;
   }
   procinfov get() const { return value; }
+  package call_scope() const { return scope; }
+  attr copy_attributes() const {
+    return attributes==nullptr ? nullptr : attributes->Copy();
+  }
   procinfov release() { procinfov source=value; value=nullptr; return source; }
+  attr release_attributes() {
+    attr source_attributes=attributes;
+    attributes=nullptr;
+    return source_attributes;
+  }
 };
 
 inline package source_package(const char *library) {
@@ -83,9 +111,10 @@ inline procinfov interpreted_source(procinfov source) {
   return source;
 }
 
-inline procinfov source_procedure(const char *library, const char *name,
-                                  bool require_public) {
+inline idhdl source_identifier(const char *library, const char *name,
+                               bool require_public, package *scope=nullptr) {
   package source_pack=source_package(library);
+  if (scope!=nullptr) *scope=source_pack;
   // Some .lib files also load a same-named .so (e.g. customstd.lib). Such
   // packages are LANG_C/LANG_MIX but still contain source procedures.
   idhdl source_id=source_pack->idroot->get(name,0);
@@ -94,33 +123,82 @@ inline procinfov source_procedure(const char *library, const char *name,
   procinfov source=interpreted_source(IDPROC(source_id));
   if (require_public && source->is_static)
     throw std::runtime_error("interpreted alias source must be a public procedure");
-  return source;
+  return source_id;
+}
+inline procinfov source_procedure(const char *library, const char *name,
+                                  bool require_public) {
+  return interpreted_source(IDPROC(source_identifier(library,name,require_public)));
+}
+inline bool same_source_procedure(procinfov left, procinfov right) {
+  try {
+    left=interpreted_source(left);
+    right=interpreted_source(right);
+    if (left==right) return true;
+    return left->procname!=nullptr && right->procname!=nullptr &&
+           left->libname!=nullptr && right->libname!=nullptr &&
+           strcmp(left->procname,right->procname)==0 &&
+           strcmp(left->libname,right->libname)==0;
+  } catch (const std::exception &) {
+    return false;
+  }
+}
+inline attr source_call_attributes(idhdl package_id, const char *name) {
+  // Public procedures have a second identifier in basePack. User-level
+  // attrib(proc,...) updates that callable binding rather than the package's
+  // internal identifier, so prefer it whenever both names resolve to the same
+  // interpreted source. Static roots have no such public binding.
+  idhdl public_id=basePack->idroot->get(name,0);
+  if (public_id!=nullptr && IDTYP(public_id)==PROC_CMD &&
+      same_source_procedure(IDPROC(public_id),IDPROC(package_id)))
+    return public_id->attribute;
+  return package_id->attribute;
 }
 
-// Fallbacks are actual Singular procedure aliases, not native wrappers. They
-// retain the interpreter's full calling convention and original package scope.
-inline procinfov alias_source(const char *library, const char *name) {
-  return source_procedure(library,name,true);
+// Retain unsupported public sources for true interpreted aliases.  A generated
+// alias shares the exact LANG_SINGULAR procinfo, just like libparse's ordinary
+// package/top-level export pair, while each identifier keeps its own attributes.
+inline SourceProc alias_source(const char *library, const char *name) {
+  package scope=nullptr;
+  idhdl source_id=source_identifier(library,name,true,&scope);
+  return SourceProc(interpreted_source(IDPROC(source_id)),
+                    source_call_attributes(source_id,name),scope);
 }
 inline SourceProc native_source(const char *library, const char *name) {
   // Explicit roots may be static, so unlike fallback aliases this resolver
   // deliberately does not impose public visibility.
-  return SourceProc(source_procedure(library,name,false));
+  package scope=nullptr;
+  idhdl source_id=source_identifier(library,name,false,&scope);
+  return SourceProc(interpreted_source(IDPROC(source_id)),
+                    source_call_attributes(source_id,name),scope);
 }
-inline void alias_into(package target, const char *name, procinfov source) {
+inline void alias_into(package target, const char *name,
+                       const SourceProc &source_ref) {
+  procinfov source=source_ref.get();
+  if (source==nullptr || source->language!=LANG_SINGULAR || source->is_static)
+    throw std::runtime_error("interpreted alias source is not a public Singular procedure");
   idhdl h=target->idroot->get(name,0);
   if (h!=nullptr && IDTYP(h)!=PROC_CMD)
     throw std::runtime_error("compiled export name conflicts with a non-procedure");
-  if (h==nullptr) h=enterid(name,0,PROC_CMD,&target->idroot,TRUE);
-  if (h==nullptr) throw std::runtime_error("cannot create interpreted alias");
-  procinfov copy=piCopy(source);
-  piKill(IDPROC(h));
-  IDPROC(h)=copy;
+  if (h==nullptr) h=enterid(name,0,PROC_CMD,&target->idroot,TRUE,FALSE);
+  if (h==nullptr)
+    throw std::runtime_error("cannot create interpreted procedure alias");
+
+  // Retain and copy all replacement state before releasing the old binding.
+  // In particular, `source` may itself be the procinfo currently installed at
+  // this prefixed name, and package/top-level aliases deliberately share it.
+  procinfov retained=piCopy(source);
+  attr copied_attributes=source_ref.copy_attributes();
+  procinfov previous=IDPROC(h);
+  attr previous_attributes=h->attribute;
+  IDPROC(h)=retained;
+  h->attribute=copied_attributes;
+  if (previous!=nullptr) piKill(previous);
+  if (previous_attributes!=nullptr) previous_attributes->killAll(currRing);
 }
-inline void install_alias(const char *name, procinfov source) {
-  alias_into(currPack,name,source);
-  if (currPack!=basePack) alias_into(basePack,name,source);
-  Warn("%s is an interpreted alias, not native C++",name);
+inline void install_alias(const char *name, const SourceProc &source_ref) {
+  alias_into(currPack,name,source_ref);
+  if (currPack!=basePack) alias_into(basePack,name,source_ref);
+  Warn("%s is an interpreted alias, not native C++ (LANG_SINGULAR procinfo alias)",name);
 }
 inline void check_export(const char *name) {
   package targets[2]={currPack,basePack};
@@ -147,7 +225,8 @@ inline void prepare_native(const char *name) {
   }
 }
 inline void attach_native_source(const char *name,
-                                 BOOLEAN (*function)(leftv,leftv),
+                                 BOOLEAN (*package_function)(leftv,leftv),
+                                 BOOLEAN (*top_function)(leftv,leftv),
                                  const SourceProc &source_ref) {
   procinfov source=source_ref.get();
   if (source==nullptr || source->language!=LANG_SINGULAR)
@@ -160,12 +239,16 @@ inline void attach_native_source(const char *name,
     idhdl h=targets[i]->idroot->get(name,0);
     if (h==nullptr || IDTYP(h)!=PROC_CMD) continue;
     procinfov target=IDPROC(h);
+    BOOLEAN (*expected)(leftv,leftv)=(i==0 ? package_function : top_function);
     if (target==nullptr || target->language!=LANG_C ||
-        target->data.o.function!=function)
+        target->data.o.function!=expected)
       continue;
     bool duplicate=false;
     for (int j=0;j<attached_count;++j)
       if (attached[j]==target) duplicate=true;
+    attr copied_attributes=source_ref.copy_attributes();
+    if (h->attribute!=nullptr) h->attribute->killAll(currRing);
+    h->attribute=copied_attributes;
     if (duplicate) continue;
     // Retain before releasing an earlier mapping: source may be the same
     // procinfo and rebinding must never create a transient dangling pointer.
@@ -177,6 +260,122 @@ inline void attach_native_source(const char *name,
   }
   if (attached_count==0)
     throw std::runtime_error("cannot find the registered native entry for source metadata");
+}
+
+// Entry conversion is deliberately transactional: it only borrows or creates
+// temporary values and has not entered generated procedure code yet. Suppress
+// diagnostics raised by a rejected native specialization, restore the caller's
+// error state, and let the wrapper invoke the exact interpreted source instead.
+// This guard is not used around native bodies: replaying a body after an
+// observable operation could duplicate output or other side effects.
+class PreflightErrors {
+  void (*saved_callback)(const char *);
+  short saved_error;
+  PreflightErrors *previous;
+  bool active;
+  bool reported;
+
+  static PreflightErrors *&current() {
+    static thread_local PreflightErrors *value=nullptr;
+    return value;
+  }
+  static void capture(const char *) {
+    if (current()!=nullptr) current()->reported=true;
+  }
+  void restore() {
+    if (!active) return;
+    WerrorS_callback=saved_callback;
+    errorreported=saved_error;
+    current()=previous;
+    active=false;
+  }
+public:
+  PreflightErrors()
+    : saved_callback(WerrorS_callback), saved_error(errorreported),
+      previous(current()), active(true), reported(false) {
+    current()=this;
+    WerrorS_callback=capture;
+  }
+  ~PreflightErrors() { restore(); }
+  PreflightErrors(const PreflightErrors &)=delete;
+  PreflightErrors &operator=(const PreflightErrors &)=delete;
+  void finish() {
+    const bool failed=reported || (!saved_error && errorreported);
+    restore();
+    if (failed) throw ReportedInterpreterError();
+  }
+};
+
+inline bool has_default_argument(attr attributes) {
+  return attributes!=nullptr && attributes->get("default_arg")!=nullptr;
+}
+
+using NativeEntry = BOOLEAN (*)(leftv,leftv);
+
+// Procedure attributes are mutable interpreter state.  The compiled binding
+// receives a copy of the source attributes when the module is loaded, but a
+// later attrib(c_proc,...) or killattrib(c_proc,...) must affect both optional
+// argument detection and an interpreted fallback.  Resolve the live binding
+// on every wrapper call; retain the load-time copy only as a defensive fallback
+// for an invocation that no longer has a discoverable identifier.
+inline attr native_entry_attributes(package binding_scope, const char *name,
+                                    NativeEntry function,
+                                    attr load_time_attributes) {
+  if (binding_scope==nullptr) return load_time_attributes;
+  idhdl h=binding_scope->idroot->get(name,0);
+  if (h==nullptr || IDTYP(h)!=PROC_CMD) return load_time_attributes;
+  procinfov target=IDPROC(h);
+  if (target!=nullptr && target->language==LANG_C &&
+      target->data.o.function==function)
+    return h->attribute;
+  return load_time_attributes;
+}
+
+// iiAddCprocTop installs the same function in the module package and Top, even
+// though those two identifiers own independent attribute lists. Give Top a
+// distinct shim after registration so each shim can resolve the exact binding
+// whose default_arg and fallback attributes it must use.
+inline void retarget_native_top(const char *name, NativeEntry registered,
+                                NativeEntry top_entry) {
+  if (currPack==basePack || basePack==nullptr) return;
+  idhdl h=basePack->idroot->get(name,0);
+  if (h==nullptr || IDTYP(h)!=PROC_CMD) return;
+  procinfov target=IDPROC(h);
+  if (target!=nullptr && target->language==LANG_C &&
+      target->data.o.function==registered)
+    target->data.o.function=top_entry;
+}
+
+// Invoke the retained Singular source directly. The temporary procinfo proxy
+// makes an explicitly requested static root callable through its public c_
+// wrapper without changing the source package or installing a recursive name.
+// iiMake_proc consumes args and leaves its owned result in iiRETURNEXPR.
+inline BOOLEAN interpreted_call(procinfov source, attr source_attributes,
+                                package source_scope, leftv result, leftv args) {
+  try {
+    source=interpreted_source(source);
+    if (source->data.s.body==nullptr) iiGetLibProcBuffer(source);
+    if (source->data.s.body==nullptr) return TRUE;
+
+    procinfo callable=*source;
+    callable.is_static=0;
+    idrec handle;
+    handle.id=callable.procname;
+    handle.typ=PROC_CMD;
+    handle.data.pinf=&callable;
+    handle.attribute=source_attributes;
+    const BOOLEAN failed=iiMake_proc(&handle,source_scope,args);
+    if (failed) return TRUE;
+    memcpy(result,&iiRETURNEXPR,sizeof(sleftv));
+    iiRETURNEXPR.Init();
+    return FALSE;
+  } catch (const std::exception &error) {
+    WerrorS(error.what());
+    return TRUE;
+  } catch (...) {
+    WerrorS("interpreted compiler fallback failed");
+    return TRUE;
+  }
 }
 
 struct Context {
@@ -1582,10 +1781,6 @@ public:
     value.Init();
   }
 };
-// Marks an error already diagnosed by an interpreter kernel.  Native entry
-// wrappers return it directly instead of printing a second, less useful
-// exception message on top of the original Singular diagnostic.
-struct ReportedInterpreterError {};
 inline leftv value_argument(leftv argument) {
   argument=list_element_argument(argument);
   if (argument==nullptr || argument->e!=nullptr || argument->rtyp==ALIAS_CMD)
@@ -2516,6 +2711,142 @@ inline Poly exact_poly_argument(leftv argument, ring r) {
   if (errorreported) throw ReportedInterpreterError();
   return Poly(p_Copy(value,r),r);
 }
+inline Value binary_values(leftv first, leftv second, int operation, ring r) {
+  // iiExprArith2 consumes both inputs.  Materialize deferred scalar selections
+  // and deep-copy the two operand heads so exact blackbox/htable dispatch can
+  // never mutate an interpreter argument, list element, or native owner.
+  sleftv first_materialized, second_materialized;
+  char first_string[2], second_string[2];
+  first=scalar_index_argument(first,first_materialized,first_string);
+  second=scalar_index_argument(second,second_materialized,second_string);
+  first=value_argument(first);
+  second=value_argument(second);
+  Value left=Value::copy(first,r);
+  Value right=Value::copy(second,r);
+  Value result(r);
+  struct RestoreOperation {
+    int saved;
+    RestoreOperation(): saved(iiOp) {}
+    ~RestoreOperation() { iiOp=saved; }
+  } restore_operation;
+  const BOOLEAN failed=iiExprArith2(
+      result.get(),left.get(),operation,right.get());
+  if (errorreported) throw ReportedInterpreterError();
+  if (failed)
+    throw std::runtime_error("native dynamic binary operation failed");
+  return result;
+}
+inline Value indexed_paramname(lists names, leftv selector, ring r) {
+  sleftv materialized;
+  char string_value[2];
+  selector=scalar_index_argument(selector,materialized,string_value);
+  selector=value_argument(selector);
+  const int type=selector->Typ();
+  if (errorreported) throw ReportedInterpreterError();
+
+  long index=0;
+  // Index dispatch ignores user attributes on builtin scalar selectors.  Read
+  // the exact runtime value here instead of applying the stricter native
+  // argument conversion contract used at procedure boundaries.
+  if (type==INT_CMD) {
+    void *data=selector->Data();
+    if (errorreported) throw ReportedInterpreterError();
+    index=(long)data;
+  } else if (type==INTVEC_CMD) {
+    intvec *indexes=(intvec*)selector->Data();
+    if (errorreported || indexes==nullptr || indexes->length()!=1)
+      throw std::runtime_error(
+          "native parameter-name selector requires int or one-element intvec");
+    index=(*indexes)[0];
+  } else if (type<=MAX_TOK) {
+    throw std::runtime_error(
+        "native parameter-name selector requires int or one-element intvec");
+  } else {
+    // Custom right-hand selectors must see the exact list [ blackbox
+    // operation.  The owned result remains alive while the lowered execute
+    // declaration validates and consumes its parameter-name string.
+    View source(LIST_CMD,(void*)names);
+    return binary_values(source.get(),selector,'[',r);
+  }
+
+  Value result(r);
+  result.get()->Copy(get(names,(int)index));
+  if (errorreported) throw ReportedInterpreterError();
+  return result;
+}
+inline Value binary_number_value(number fixed, leftv argument, int operation,
+                                 bool value_on_left, ring r) {
+  sleftv materialized;
+  char string_value[2];
+  argument=scalar_index_argument(argument,materialized,string_value);
+  argument=value_argument(argument);
+  const int type=argument->Typ();
+  if (errorreported) throw ReportedInterpreterError();
+
+  // Keep ordinary number/int/bigint arithmetic in direct coefficient-domain
+  // C++.  Attributed, foreign-ring, polynomial, htable, and blackbox values
+  // take the exact dispatcher path below instead of being prematurely coerced
+  // to number and thereby losing their overload.
+  Number converted(nullptr,r->cf);
+  number dynamic=nullptr;
+  const bool plain=!metadata(argument) &&
+      (type!=NUMBER_CMD || !other_ring_value(argument));
+  if (plain && type==NUMBER_CMD) {
+    dynamic=(number)argument->Data();
+  } else if (plain && type==INT_CMD) {
+    void *data=argument->Data();
+    if (errorreported) throw ReportedInterpreterError();
+    converted=number_from_int((long)data,r);
+    dynamic=converted.get();
+  } else if (plain && type==BIGINT_CMD) {
+    number data=(number)argument->Data();
+    if (errorreported) throw ReportedInterpreterError();
+    converted=number_from_bigint(data,r);
+    dynamic=converted.get();
+  }
+  if (dynamic!=nullptr || (plain && type==NUMBER_CMD)) {
+    const number left=value_on_left ? dynamic : fixed;
+    const number right=value_on_left ? fixed : dynamic;
+    if (operation=='+' || operation=='-' || operation=='*' || operation=='/') {
+      Number numeric(nullptr,r->cf);
+      if (operation=='+') numeric=number_add(left,right,r);
+      else if (operation=='-') numeric=number_sub(left,right,r);
+      else if (operation=='*') numeric=number_mul(left,right,r);
+      else numeric=number_div(left,right,r);
+      Value result(r);
+      result.get()->rtyp=NUMBER_CMD;
+      result.get()->data=(void*)numeric.release();
+      return result;
+    }
+    if (operation=='<' || operation=='>' || operation==LE || operation==GE ||
+        operation==EQUAL_EQUAL || operation==NOTEQUAL) {
+      long comparison=0;
+      switch (operation) {
+        case '<': comparison=n_Greater(right,left,r->cf); break;
+        case '>': comparison=n_Greater(left,right,r->cf); break;
+        case LE:
+          comparison=n_Equal(left,right,r->cf) ||
+                     n_Greater(right,left,r->cf);
+          break;
+        case GE:
+          comparison=n_Equal(left,right,r->cf) ||
+                     n_Greater(left,right,r->cf);
+          break;
+        case EQUAL_EQUAL: comparison=n_Equal(left,right,r->cf); break;
+        case NOTEQUAL: comparison=!n_Equal(left,right,r->cf); break;
+      }
+      Value result(r);
+      result.get()->rtyp=INT_CMD;
+      result.get()->data=(void*)comparison;
+      return result;
+    }
+  }
+
+  View fixed_view(NUMBER_CMD,(void*)fixed);
+  return value_on_left
+    ? binary_values(argument,fixed_view.get(),operation,r)
+    : binary_values(fixed_view.get(),argument,operation,r);
+}
 inline Value binary_static_value(int type, void *data, BITSET flags,
                                  leftv argument, int operation, ring r) {
   Value left(r), right(r), result(r);
@@ -2611,10 +2942,103 @@ inline Value indexed_value(leftv argument, int index, ring r) {
     selected[1]='\0';
     result.get()->rtyp=STRING_CMD;
     result.get()->data=(void*)selected;
+  } else if (argument->Typ()==POLY_CMD || argument->Typ()==BUCKET_CMD) {
+    if (unsupported_poly_result_metadata(argument))
+      throw std::runtime_error("native indexed polynomial requires a plain value");
+    Poly selected=term(borrow_poly(argument),(long)index,r);
+    result.get()->rtyp=POLY_CMD;
+    result.get()->data=(void*)selected.release();
+  } else if (argument->Typ()==NUMBER_CMD) {
+    if (unsupported_poly_result_metadata(argument))
+      throw std::runtime_error("native indexed number requires a plain value");
+    number value=(number)argument->Data();
+    if (errorreported)
+      throw ReportedInterpreterError();
+    Poly polynomial_value=polynomial(value,r);
+    Poly selected=term(polynomial_value.get(),(long)index,r);
+    result.get()->rtyp=POLY_CMD;
+    result.get()->data=(void*)selected.release();
+  } else if (argument->Typ()==BIGINT_CMD) {
+    if (metadata(argument))
+      throw std::runtime_error("native indexed bigint requires a plain value");
+    number value=(number)argument->Data();
+    if (errorreported)
+      throw ReportedInterpreterError();
+    Poly polynomial_value=polynomial_bigint(value,r);
+    Poly selected=term(polynomial_value.get(),(long)index,r);
+    result.get()->rtyp=POLY_CMD;
+    result.get()->data=(void*)selected.release();
+  } else if (argument->Typ()==INT_CMD) {
+    if (metadata(argument))
+      throw std::runtime_error("native indexed int requires a plain value");
+    if (index!=1)
+      throw std::runtime_error("native int index out of range");
+    void *value=argument->Data();
+    if (errorreported)
+      throw ReportedInterpreterError();
+    result.get()->rtyp=INT_CMD;
+    result.get()->data=value;
   } else {
-    throw std::runtime_error("native indexing requires list/intvec/string/ideal/module/map/vector");
+    throw std::runtime_error(
+        "native indexing requires list/intvec/string/ideal/module/map/vector/poly/number/bigint/int");
   }
   return result;
+}
+inline Value indexed_value(leftv argument, leftv selector, ring r) {
+  sleftv argument_materialized, selector_materialized;
+  char argument_string[2], selector_string[2];
+  argument=scalar_index_argument(
+      argument,argument_materialized,argument_string);
+  selector=scalar_index_argument(
+      selector,selector_materialized,selector_string);
+  argument=value_argument(argument);
+  selector=value_argument(selector);
+  const int source_type=argument->Typ();
+  const int selector_type=selector->Typ();
+  if (errorreported) throw ReportedInterpreterError();
+
+  // Preserve the existing eager builtin path, including Subexpr::start's int
+  // narrowing, but only after both runtime types are known.  A blackbox on
+  // either side (or htable[string]) must see the original full operands first.
+  if (selector_type==INT_CMD && !metadata(selector) &&
+      (source_type==POLY_CMD || source_type==BUCKET_CMD)) {
+    if (unsupported_poly_result_metadata(argument))
+      throw std::runtime_error(
+          "native indexed polynomial requires a plain value");
+    void *data=selector->Data();
+    if (errorreported) throw ReportedInterpreterError();
+    Poly selected=term(borrow_poly(argument),(long)data,r);
+    Value result(r);
+    result.get()->rtyp=POLY_CMD;
+    result.get()->data=(void*)selected.release();
+    return result;
+  }
+  if (selector_type==INT_CMD && !metadata(selector) &&
+      source_type==NUMBER_CMD) {
+    if (unsupported_poly_result_metadata(argument))
+      throw std::runtime_error(
+          "native indexed number requires a plain value");
+    void *index_data=selector->Data();
+    number value=(number)argument->Data();
+    if (errorreported) throw ReportedInterpreterError();
+    Poly polynomial_value=polynomial(value,r);
+    Poly selected=term(polynomial_value.get(),(long)index_data,r);
+    Value result(r);
+    result.get()->rtyp=POLY_CMD;
+    result.get()->data=(void*)selected.release();
+    return result;
+  }
+  if (selector_type==INT_CMD && !metadata(selector) &&
+      (source_type==LIST_CMD || source_type==INTVEC_CMD ||
+       source_type==IDEAL_CMD || source_type==MODUL_CMD ||
+       source_type==MAP_CMD || source_type==VECTOR_CMD ||
+       source_type==STRING_CMD ||
+       source_type==BIGINT_CMD || source_type==INT_CMD)) {
+    void *data=selector->Data();
+    if (errorreported) throw ReportedInterpreterError();
+    return indexed_value(argument,(int)(long)data,r);
+  }
+  return binary_values(argument,selector,'[',r);
 }
 inline String type_name(leftv argument) {
   argument=value_argument(argument);
@@ -2707,6 +3131,35 @@ inline List list_add(List a, lists b, ring r) {
   }
   return a;
 }
+inline Value binary_list_value(lists fixed, leftv argument,
+                               bool value_on_left, ring r) {
+  sleftv materialized;
+  char string_value[2];
+  argument=scalar_index_argument(argument,materialized,string_value);
+  argument=value_argument(argument);
+  const int type=argument->Typ();
+  if (errorreported) throw ReportedInterpreterError();
+
+  // `permute` and the many ordinary list-building routines stay on the direct
+  // concatenation path.  A custom RHS/LHS, htable, or attributed list instead
+  // reaches its registered `+` overload with both operands privately copied.
+  if (type==LIST_CMD && !metadata(argument)) {
+    lists dynamic=(lists)argument->Data();
+    if (errorreported || dynamic==nullptr || fixed==nullptr)
+      throw std::runtime_error("native list concatenation requires lists");
+    List combined=value_on_left ? list_add(dynamic,fixed,r)
+                                : list_add(fixed,dynamic,r);
+    Value result(r);
+    result.get()->rtyp=LIST_CMD;
+    result.get()->data=(void*)combined.release();
+    return result;
+  }
+
+  View fixed_view(LIST_CMD,(void*)fixed);
+  return value_on_left
+    ? binary_values(argument,fixed_view.get(),'+',r)
+    : binary_values(fixed_view.get(),argument,'+',r);
+}
 inline leftv list_assignment_slot(List &target, int index, ring r) {
   if (index<1) throw std::runtime_error("native list assignment index out of range");
   lists l=target.get();
@@ -2735,6 +3188,10 @@ inline void list_set_argument(List &target, int index, leftv value, ring r) {
   if (type==0 || type==NONE || type==DEF_CMD)
     throw std::runtime_error("native variadic argument is undefined");
   list_set(target,index,value,r);
+}
+inline void list_set_owned(List &target, int index, Value &&value, ring r) {
+  leftv slot=list_assignment_slot(target,index,r);
+  value.release_to(slot);
 }
 inline void list_set_owned(List &target, int index, List &&value, ring r) {
   // A compiler-owned list temporary has no interpreter-level aliases, so its
@@ -2851,6 +3308,38 @@ inline List arguments_list(leftv arguments, ring r) {
   }
   return result;
 }
+
+// Singular's typed list parameter binding accepts any defined value: a list
+// is borrowed directly, while a scalar becomes a one-element list. Keep the
+// ordinary list path zero-copy and own only the scalar adaptation.
+class ListArgument {
+  List converted;
+  lists value;
+public:
+  ListArgument(leftv argument, ring r)
+    : converted((lists)nullptr,r), value(nullptr) {
+    leftv selected=list_element_argument(argument);
+    if (selected!=nullptr && selected->e==nullptr &&
+        selected->rtyp!=ALIAS_CMD && selected->Typ()==LIST_CMD) {
+      // The generated typed-list ABI has nowhere to carry attributes on the
+      // list value itself.  Reject that specialization so the entry wrapper
+      // invokes the source procedure with the original attributed argument;
+      // treating it as a scalar here would incorrectly create a nested list.
+      if (metadata(selected))
+        throw std::runtime_error("attributed list values require the interpreter");
+      value=(lists)selected->Data();
+      if (errorreported || value==nullptr)
+        throw std::runtime_error("native list argument is invalid");
+      return;
+    }
+    converted=single_variadic_argument(argument,r);
+    value=converted.get();
+  }
+  ListArgument(const ListArgument &)=delete;
+  ListArgument &operator=(const ListArgument &)=delete;
+  lists get() const { return value; }
+};
+
 inline List list_insert(lists input, leftv value, long position, ring r) {
   List copied=List::copy(input,r);
   // lInsert0 consumes its value through CopyD().  Keep procedure arguments
@@ -3251,6 +3740,40 @@ inline Intvec intvec_select_argument(const intvec *source, leftv indexes,
   if (converted.is_intvec() && !vector_source_is_named)
     throw std::runtime_error("vector-valued indexing requires a named source");
   return intvec_select(source,converted.get());
+}
+inline Intvec intvec_select_value(const intvec *source, leftv indexes,
+                                  bool vector_source_is_named, ring r) {
+  sleftv materialized;
+  char string_value[2];
+  leftv selected=scalar_index_argument(indexes,materialized,string_value);
+  selected=value_argument(selected);
+  const int type=selected->Typ();
+  if (errorreported) throw ReportedInterpreterError();
+
+  // The overwhelmingly common int/intvec selectors retain the direct typed
+  // path (and its named-source rule for a vector selector).  A custom selector
+  // must see `intvec [ blackbox` before any coercion; adapt its exact result at
+  // the explicit intvec assignment boundary rather than failing mid-body.
+  if (type==INT_CMD) {
+    void *data=selected->Data();
+    if (errorreported) throw ReportedInterpreterError();
+    Intvec scalar(1);
+    (*scalar.get())[0]=(int)(long)data;
+    return intvec_select(source,scalar.get());
+  }
+  if (type==INTVEC_CMD) {
+    if (!vector_source_is_named)
+      throw std::runtime_error("vector-valued indexing requires a named source");
+    intvec *selector=(intvec*)selected->Data();
+    if (errorreported || selector==nullptr)
+      throw std::runtime_error("native intvec selector is invalid");
+    return intvec_select(source,selector);
+  }
+
+  View source_view(INTVEC_CMD,(void*)source);
+  Value dispatched=binary_values(source_view.get(),selected,'[',r);
+  IntvecArgument converted(dispatched.get());
+  return Intvec::copy(converted.get());
 }
 inline Intvec intvec_delete(const intvec *source, long index) {
   // intvec::delete_pos predates const-correctness but only reads its receiver.

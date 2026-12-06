@@ -19,6 +19,7 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import statistics
 import subprocess
 import tempfile
@@ -33,7 +34,7 @@ spec = importlib.util.spec_from_file_location(
 benchmark = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(benchmark)
 compiler = benchmark.compiler
-FORMAT = "singular-native-procedure-benchmark-v1"
+FORMAT = "singular-native-procedure-benchmark-v3"
 
 
 def read_profiles(evidence):
@@ -52,6 +53,7 @@ def discover(evidence, suite):
     called, cases_by_name = Counter(), {}
     exercised = set()
     unsafe_specializations = set()
+    dynamic_dispatch_targets = set()
     for (record_suite, key), record in profiles.items():
         if record_suite != suite or record["timeout"]:
             continue
@@ -69,6 +71,9 @@ def discover(evidence, suite):
                 continue
             if info.get("parameters") == [["intargs", "args"]]:
                 unsafe_specializations.add(qualified)
+                continue
+            if procedure in coverage[library].get("dynamic_dispatch_targets", []):
+                dynamic_dispatch_targets.add(qualified)
                 continue
             per_case[qualified] += count
         for qualified, count in per_case.items():
@@ -96,11 +101,30 @@ def discover(evidence, suite):
             "cases": cases,
             "selected_case": cases[0],
         })
+    translator_eligible = []
+    translator_rejected = []
+    unknown = []
+    for qualified in sorted(exercised):
+        library, procedure = qualified.split("::", 1)
+        library_info = coverage.get(library)
+        info = (library_info.get("procedures", {}).get(procedure)
+                if library_info is not None and "index_error" not in library_info else None)
+        if info is None:
+            unknown.append(qualified)
+        elif info.get("native"):
+            translator_eligible.append(qualified)
+        else:
+            translator_rejected.append(qualified)
     denominator = {
         "exercised_library_procedures": len(exercised),
-        "compiler_eligible_procedures": len(candidates),
-        "unsafe_integer_specializations": sorted(unsafe_specializations),
-        "compile_fallback_procedures": len(exercised)-len(candidates)-len(unsafe_specializations),
+        "translator_eligible_procedures": len(translator_eligible),
+        "suite_benchmark_candidate_procedures": len(candidates),
+        "benchmark_excluded_intargs_specializations": sorted(unsafe_specializations),
+        "benchmark_excluded_dynamic_dispatch_targets": sorted(dynamic_dispatch_targets),
+        "translator_rejected_procedures": len(translator_rejected),
+        "translator_rejected": translator_rejected,
+        "unknown_or_unindexed_procedures": len(unknown),
+        "unknown_or_unindexed": unknown,
     }
     return candidates, denominator
 
@@ -108,7 +132,9 @@ def discover(evidence, suite):
 def package_name(library):
     package = Path(library).stem
     package = package[0].upper()+package[1:]
-    return '`"VecField"`' if package == "VecField" else package
+    # Package names may also be registered type/reserved spellings (Matrix and
+    # VecField are real examples). Quoting is valid for every package name.
+    return '`'+json.dumps(package)+'`'
 
 
 def inject_target(source, candidate, compiled):
@@ -156,8 +182,14 @@ def compile_target(args, candidate):
         raise RuntimeError("requested procedure is absent from native exports")
     if compiled.get("aliases"):
         raise RuntimeError("strict target module unexpectedly contains aliases")
+    manifest = json.loads(Path(compiled["manifest"]).read_text())
+    counters = manifest.get("counters")
+    expected_counters = {public for _, public in benchmark.COUNTER_EXPORTS}
+    if not isinstance(counters, dict) or not expected_counters.issubset(counters):
+        raise RuntimeError("strict target module has no complete compiler counters")
     return {"prefix": prefix, "module": compiled["module"], "manifest": compiled["manifest"],
-            "stats": compiled["stats"], "seconds": time.perf_counter()-started}
+            "counters": counters, "stats": compiled["stats"],
+            "seconds": time.perf_counter()-started}
 
 
 def build_timer(args):
@@ -182,7 +214,7 @@ def timer_result(path):
         return None
 
 
-def run_case(args, timer, candidate, path, directory, source):
+def run_case(args, timer, candidate, path, directory, source, counter_modules=None):
     directory.mkdir(parents=True, exist_ok=True)
     output_path, timing_path = directory/"stdout.txt", directory/"timing.tsv"
     compiler.atomic(timing_path, "")
@@ -201,11 +233,12 @@ def run_case(args, timer, candidate, path, directory, source):
         shutil.copytree(path.parent, work)
         compiler.atomic(work/"run.tst", source)
         started = time.perf_counter()
+        process = None
+        expired = threading.Event()
         with output_path.open("wb") as output:
             process = subprocess.Popen(command, cwd=work, env=environment,
                                        stdin=subprocess.DEVNULL, stdout=output,
                                        stderr=subprocess.STDOUT, start_new_session=True)
-            expired = threading.Event()
 
             def stop():
                 expired.set()
@@ -219,8 +252,21 @@ def run_case(args, timer, candidate, path, directory, source):
             process.wait()
             watchdog.cancel()
             watchdog.join()
+    cleaned_output = output_path
+    counters = None
+    counter_error = None
+    if counter_modules is not None:
+        cleaned_output = directory/"stdout-workload.txt"
+        try:
+            counters = benchmark.extract_compiler_counters(
+                output_path, cleaned_output, counter_modules)
+        except RuntimeError as exc:
+            counter_error = str(exc)
+            if not cleaned_output.exists():
+                shutil.copyfile(output_path, cleaned_output)
     return {"elapsed": time.perf_counter()-started, "returncode": process.returncode,
-            "timeout": expired.is_set(), "output": str(output_path),
+            "timeout": expired.is_set(), "output": str(cleaned_output),
+            "compiler_counters": counters, "compiler_counter_error": counter_error,
             "target": timer_result(timing_path)}
 
 
@@ -249,6 +295,21 @@ def compare_pair(baseline, native, expected=None):
             reasons.append("outer call count mismatch")
         if after["nanoseconds"] <= 0:
             reasons.append("zero compiled duration")
+    counter_error = native.get("compiler_counter_error")
+    counters = native.get("compiler_counters")
+    if counter_error is not None:
+        reasons.append("compiler counter error: "+counter_error)
+    elif counters is None:
+        reasons.append("missing compiler counters")
+    elif after is not None:
+        totals = counters["totals"]
+        if totals["runtime_fallbacks"]:
+            reasons.append("compiled target used interpreter fallback")
+        if totals["native_errors"]:
+            reasons.append("compiled target reported native errors")
+        if (totals["wrapper_calls"] != after["calls"] or
+                totals["native_completions"] != after["calls"]):
+            reasons.append("compiler counter and target call counts differ")
     ratio = (before["nanoseconds"]/after["nanoseconds"]
              if not reasons and after["nanoseconds"] else None)
     return {"valid": not reasons, "reasons": reasons, "speedup": ratio}
@@ -258,12 +319,21 @@ def is_near_identical(speedup, tolerance):
     return speedup is not None and 1.0-tolerance <= speedup <= 1.0+tolerance
 
 
+def needs_second_pair(comparison, tolerance):
+    """Repeat only a valid first comparison with a material speed difference."""
+    return (comparison.get("valid", False) and
+            not is_near_identical(comparison.get("speedup"), tolerance))
+
+
 def summarize(receipt, minimum_nanoseconds):
     qualified, invalid, near, measured_twice = [], [], 0, 0
     for name, record in receipt["results"].items():
         pairs = record.get("pairs", [])
         comparisons = [pair["comparison"] for pair in pairs]
-        if not comparisons or not all(item["valid"] for item in comparisons):
+        expected_pairs = 1 if record.get("near_identical") else 2
+        if (record.get("error") or len(pairs) != expected_pairs or
+                not comparisons or
+                not all(item["valid"] for item in comparisons)):
             invalid.append(name)
             continue
         if record.get("near_identical"):
@@ -290,8 +360,62 @@ def summarize(receipt, minimum_nanoseconds):
             "invalid": invalid, "at_least_2x": qualified}
 
 
+def input_tree_identity(root):
+    """Content/metadata identity for exactly the directory copied by run_case."""
+    root = Path(root).resolve()
+    count = 0
+
+    def node(path, active):
+        nonlocal count
+        status = os.lstat(path)
+        metadata = [stat.S_IMODE(status.st_mode), status.st_mtime_ns]
+        if stat.S_ISLNK(status.st_mode):
+            target = os.readlink(path)
+            try:
+                resolved = Path(os.path.realpath(path))
+                target_value = node(resolved, active)
+            except (OSError, RuntimeError):
+                target_value = ["unavailable"]
+            return ["symlink", metadata, target, target_value]
+        if stat.S_ISDIR(status.st_mode):
+            identity = (status.st_dev, status.st_ino)
+            if identity in active:
+                return ["directory-cycle", metadata]
+            descendants = []
+            next_active = active | {identity}
+            for name in sorted(os.listdir(path)):
+                descendants.append([name, node(path/name, next_active)])
+            return ["directory", metadata, descendants]
+        if stat.S_ISREG(status.st_mode):
+            count += 1
+            return ["file", metadata, status.st_size, compiler.file_digest(path)]
+        return ["special", metadata, stat.S_IFMT(status.st_mode), status.st_rdev]
+
+    payload = node(root, set())
+    return {"root": str(root), "regular_files": count,
+            "digest": compiler.digest(payload)}
+
+
+def compiler_abi_identity(args, cxx):
+    """Use the translator's validated ABI snapshot as receipt provenance."""
+    snapshot = compiler.load_build_configuration(
+        args.output/"native-cache", args.prefix, cxx, [], Counter())
+    return {"request": snapshot["request"], "identities": snapshot["identities"],
+            "compiler_version": snapshot["compiler_version"]}
+
+
 def configuration(args, candidates):
     inputs = [args.evidence/"coverage.json"]+sorted(args.evidence.glob("profiles-*.json"))
+    library_sources = sorted({Path(candidate["library_path"]).resolve()
+                              for candidate in candidates})
+    test_sources = sorted({Path(candidate["selected_case"]["test"]).resolve()
+                           for candidate in candidates})
+    input_directories = sorted({path.parent for path in test_sources})
+    compiler_directory = Path(compiler.__file__).resolve().parent
+    compiler_cxx = os.environ.get("CXX", "c++")
+    compiler_abi = compiler_abi_identity(args, compiler_cxx)
+    timer_abi = (compiler_abi if compiler_cxx == "c++" else
+                 compiler_abi_identity(args, "c++"))
     return {"format": FORMAT, "suite": args.suite, "prefix": str(args.prefix),
             "procedure_filter": args.procedure,
             "candidates": [candidate["name"] for candidate in candidates],
@@ -300,11 +424,25 @@ def configuration(args, candidates):
             "timeout": args.timeout, "jobs": args.jobs,
             "implementation": {
                 "benchmark": compiler.file_digest(Path(__file__)),
+                "benchmark_helper": compiler.file_digest(Path(benchmark.__file__)),
                 "timer": compiler.file_digest(HERE/"native_compiler_procedure_timer.cc"),
                 "compiler": compiler.file_digest(Path(compiler.__file__)),
+                "compiler_version": compiler.VERSION,
+                "native_runtime": compiler.file_digest(compiler_directory/"native_runtime.h"),
+                "table": compiler.file_digest(compiler.TABLE),
                 "singular": compiler.file_digest(args.prefix/"bin/Singular"),
+                "compiler_abi": compiler_abi,
+                "timer_abi": timer_abi,
             },
-            "evidence": {str(path): compiler.file_digest(path) for path in inputs}}
+            "evidence": {str(path): compiler.file_digest(path) for path in inputs},
+            "library_sources": {str(path): compiler.file_digest(path)
+                                for path in library_sources},
+            "test_sources": {str(path): compiler.file_digest(path)
+                             for path in test_sources},
+            "test_input_trees": {str(path): input_tree_identity(path)
+                                 for path in input_directories},
+            "installed_library_tree": input_tree_identity(
+                args.prefix/"share/singular/LIB")}
 
 
 def main():
@@ -333,6 +471,7 @@ def main():
     if args.procedure:
         candidates = [candidate for candidate in candidates
                       if re.search(args.procedure, candidate["name"])]
+    denominator["selected_benchmark_candidate_procedures"] = len(candidates)
     config = configuration(args, candidates)
     receipt_path = args.output/("procedure-benchmark-"+args.suite+".json")
     if receipt_path.exists():
@@ -362,6 +501,10 @@ def main():
             path = Path(candidate["selected_case"]["test"])
             source = path.read_text()
             native_source = inject_target(source, candidate, compiled)
+            counter_modules = [{"prefix": compiled["prefix"],
+                                "counters": compiled["counters"]}]
+            native_source = benchmark.instrument_compiler_counters(
+                native_source, counter_modules)
             fixture = args.output/"fixtures"/slug
             compiler.atomic(fixture/"baseline.tst", source)
             compiler.atomic(fixture/"native.tst", native_source)
@@ -369,7 +512,8 @@ def main():
                 "baseline": run_case(args, timer, candidate, path,
                                      args.output/"runs"/slug/"first"/"baseline", source),
                 "native": run_case(args, timer, candidate, path,
-                                   args.output/"runs"/slug/"first"/"native", native_source),
+                                   args.output/"runs"/slug/"first"/"native", native_source,
+                                   counter_modules),
             }
             expected = (candidate["library"], candidate["procedure"])
             first["comparison"] = compare_pair(first["baseline"], first["native"], expected)
@@ -377,10 +521,11 @@ def main():
             if first["comparison"]["valid"] and is_near_identical(
                     first["comparison"]["speedup"], args.near_identical):
                 record["near_identical"] = True
-            else:
+            elif needs_second_pair(first["comparison"], args.near_identical):
                 second = {
                     "native": run_case(args, timer, candidate, path,
-                                       args.output/"runs"/slug/"second"/"native", native_source),
+                                       args.output/"runs"/slug/"second"/"native", native_source,
+                                       counter_modules),
                     "baseline": run_case(args, timer, candidate, path,
                                          args.output/"runs"/slug/"second"/"baseline", source),
                 }
