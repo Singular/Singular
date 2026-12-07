@@ -20,8 +20,8 @@ jobs:
         ${{
           fromJSON(
             github.event_name == 'schedule'
-            && '{"include":[{"os":"macos-15","configflags":"--with-ntl --with-flint","featureflags":"--enable-native-compiler"}]}'
-            || '{"os":["ubuntu-latest","macos-latest"],"configflags":["","--with-ntl --with-flint","--without-ntl --with-flint"],"featureflags":["--enable-native-compiler"],"include":[{"os":"macos-26","configflags":"--with-ntl --with-flint","featureflags":"--enable-native-compiler"},{"os":"macos-26-intel","configflags":"--with-ntl --with-flint","featureflags":"--enable-native-compiler"},{"os":"ubuntu-latest","configflags":"--with-ntl --with-flint","featureflags":"","label":"nocache"}]}'
+            && '{"include":[{"os":"macos-15","configflags":"--with-ntl --with-flint","featureflags":"--enable-native-compiler --enable-identifier-lookup-cache"}]}'
+            || '{"os":["ubuntu-latest","macos-latest"],"configflags":["","--with-ntl --with-flint","--without-ntl --with-flint"],"featureflags":["--enable-native-compiler --enable-identifier-lookup-cache"],"include":[{"os":"macos-26","configflags":"--with-ntl --with-flint","featureflags":"--enable-native-compiler --enable-identifier-lookup-cache"},{"os":"macos-26-intel","configflags":"--with-ntl --with-flint","featureflags":"--enable-native-compiler --enable-identifier-lookup-cache"},{"os":"ubuntu-latest","configflags":"--with-ntl --with-flint","featureflags":"","label":"nocache"}]}'
           )
         }}
 
@@ -158,6 +158,7 @@ jobs:
           bash --login -eo pipefail -c
           './configure --prefix=/tmp/prefix --disable-shared --enable-gfanlib
           --enable-native-compiler
+          --enable-identifier-lookup-cache
           --disable-p-procs-dynamic --enable-p-procs-static
           --with-builtinmodules=gfanlib,gitfan,interval,loctriv,partialgb,syzextra,customstd,cohomo,subsets,freealgebra,systhreads
           --without-python --without-pythonmodule --disable-cf-inline'
@@ -197,7 +198,7 @@ jobs:
 
       - run: ./autogen.sh
 
-      - run: ./configure --prefix=$prefix --enable-gfanlib --enable-native-compiler --with-ntl --with-flint
+      - run: ./configure --prefix=$prefix --enable-gfanlib --enable-native-compiler --enable-identifier-lookup-cache --with-ntl --with-flint
 
       - run: make -j"$(nproc)"
 

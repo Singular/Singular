@@ -64,6 +64,15 @@ jobs:
             --exclude='Singular/' \
             browser/ Singular/emscripten/
 
+      - name: Enable identifier lookup cache for WebAssembly
+        run: |
+          build_script=Singular/emscripten/web-workbench/scripts/singular-wasm-build.sh
+          grep -q '^    --enable-gfanlib$' "$build_script"
+          sed -i \
+            '/^    --enable-gfanlib$/a\    --enable-identifier-lookup-cache' \
+            "$build_script"
+          grep -q '^    --enable-identifier-lookup-cache$' "$build_script"
+
       - name: Build and test Singular for wasm32
         working-directory: Singular
         env:

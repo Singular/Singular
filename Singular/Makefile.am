@@ -52,7 +52,6 @@ SOURCES = \
    ipassign.cc\
    ipconv.cc\
    ipid.cc\
-   ipid_hash.cc\
    ipid_hash.h\
    iplib.cc\
    ipprint.cc\
@@ -85,6 +84,10 @@ SOURCES = \
    febase.cc \
    svd/libs/amp.cpp \
    svd/libs/ap.cpp
+
+if ENABLE_IDENTIFIER_LOOKUP_CACHE
+SOURCES += ipid_hash.cc
+endif
 
 #   links/slInit_Dynamic.cc
 

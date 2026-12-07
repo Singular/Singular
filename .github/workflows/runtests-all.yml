@@ -72,7 +72,7 @@ jobs:
             cmake
 
       - run: ./autogen.sh
-      - run: ./configure --prefix=$prefix --enable-gfanlib --enable-native-compiler --with-ntl --with-flint
+      - run: ./configure --prefix=$prefix --enable-gfanlib --enable-native-compiler --enable-identifier-lookup-cache --with-ntl --with-flint
       - run: make -j"$(nproc)"
       - run: make install
 

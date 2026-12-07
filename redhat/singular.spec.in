@@ -47,7 +47,7 @@ This package contains development files.
 make check
 
 %build
-%configure --enable-gfanlib --enable-native-compiler
+%configure --enable-gfanlib --enable-native-compiler --enable-identifier-lookup-cache
 make %{?_smp_mflags}
 
 %install

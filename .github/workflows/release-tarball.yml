@@ -277,6 +277,7 @@ jobs:
           configure_flags=(
             --enable-gfanlib
             --enable-native-compiler
+            --enable-identifier-lookup-cache
             --with-ntl
             --with-flint
           )
