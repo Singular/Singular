@@ -162,8 +162,6 @@ AC_DEFUN([SING_USE_OMALLOC],
   ENABLE_OMALLOC_ARG="$ENABLE_OMALLOC_ARG OMALLOC_LIBS='$OMALLOC_LIBS' OMALLOC_INCLUDES='$OMALLOC_INCLUDES'"
   ac_configure_args="$ac_configure_args $ENABLE_OMALLOC_ARG"
 
-  PKG_REQUIRE="$PKG_REQUIRE omalloc"
-  AC_SUBST(PKG_REQUIRE)
  else
   OMALLOC_INCLUDES="-I$ac_abs_top_srcdir"
   OMALLOC_LIBS="$ac_abs_top_builddir/omalloc/libomalloc.la"
@@ -172,6 +170,11 @@ AC_DEFUN([SING_USE_OMALLOC],
   AC_MSG_RESULT(no)
  fi
 
+ dnl Singular configured with --disable-omalloc actually means:
+ dnl Link with omalloc, but configure it to be a dummy implementation (xalloc.h).
+ dnl Hence the .pc file must unconditionally include omalloc in the requirements.
+ PKG_REQUIRE="$PKG_REQUIRE omalloc"
+ AC_SUBST(PKG_REQUIRE)
 ])
 
 AC_DEFUN([SING_USE_RESOURCES],
