@@ -2681,6 +2681,46 @@ print("INSTALLED_UI"); print(c_mdouble(21)); print(c_msum(1,2,3,4));''',
                                 extra_env={"SINGULAR_NATIVE_DRIVER":"", "SINGULAR_NATIVE_CACHE":str(directory/"installed-cache")})
         check(installed_ui.endswith("INSTALLED_UI\n42\n10\n"), installed_ui)
 
+        # A runtime installation need not have native C++ build tools. Preserve
+        # build-only/load contract and return exact interpreted procinfo aliases
+        # instead of turning an explicit compilation request into an ERROR.
+        missing_cache = directory/"missing-compiler-cache"
+        missing_ui = f'''LIB "{ROOT}/Singular/LIB/compiler.lib";
+LIB "{partial}";
+compilerSetup("{TRANSLATOR}","{missing_cache}");
+string artifact=compileProc("{partial}","entry");
+print("NO_COMPILER_BUILD_ONLY"); print(size(artifact)>0); print(defined(c_entry));
+loadCompiled(artifact);
+print("NO_COMPILER_LOADED"); print(c_entry(3));
+print(defined(c_publicHelper)); print(defined(c_hidden));
+print(c_compilerCalls()+c_compilerNativeCalls()+
+      c_compilerFallbacks()+c_compilerErrors()==0);'''
+        missing_output = singular(
+            missing_ui, extra_env={"CXX":"/definitely/missing-singular-cxx"})
+        for expected in ["NO_COMPILER_BUILD_ONLY\n1\n0\n",
+                         "NO_COMPILER_LOADED\n4\n0\n0\n1\n"]:
+            check(expected in missing_output, missing_output)
+        check("required build tool not found" in missing_output and
+              "c_entry is an interpreted alias" in missing_output and
+              "native compilation failed" not in missing_output, missing_output)
+
+        broken_cache = directory/"broken-compiler-cache"
+        broken_ui = f'''LIB "{ROOT}/Singular/LIB/compiler.lib";
+compilerSetup("{TRANSLATOR}","{broken_cache}");
+compileLib("{partial}",1);
+print("BROKEN_COMPILER_FALLBACK");
+print(c_entry(3)); print(c_publicHelper(3)); print(c_unsupported("x"));
+print(defined(c_hidden));
+print(c_compilerCalls()+c_compilerNativeCalls()+
+      c_compilerFallbacks()+c_compilerErrors()==0);'''
+        broken_output = singular(broken_ui, extra_env={"CXX":"/bin/false"})
+        check("BROKEN_COMPILER_FALLBACK\n4\n4\nx!\n0\n1\n" in broken_output,
+              broken_output)
+        check(all("c_"+name+" is an interpreted alias" in broken_output
+                  for name in ("entry","publicHelper","unsupported")) and
+              "native build configuration unavailable" in broken_output and
+              "native compilation failed" not in broken_output, broken_output)
+
         # Replacing c_value must not mutate a shared interpreted procinfo.
         # Keep the original library at version one while loading native v2.
         evolving = directory/"evolving.lib"
