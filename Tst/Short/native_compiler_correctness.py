@@ -894,6 +894,20 @@ proc unsafe(ideal value)
               "expected newstruct NativeCompilerUnsafe, got ideal" in unsafe_result.stderr,
               unsafe_result.stdout+unsafe_result.stderr)
 
+        # Existing dynamic modules also replace interpreted library stubs with
+        # C procedures.  Their source metadata must survive independently of
+        # the compiler so normal help/example behavior remains unchanged.
+        ordinary_c_source = singular('''LIB "rootisolation.lib";
+print("ORDINARY_C_EXAMPLE_BEGIN");
+example length;
+print("ORDINARY_C_EXAMPLE_END");''')
+        check("ORDINARY_C_EXAMPLE_BEGIN\n// proc length from lib rootisolation.lib\n" in
+              ordinary_c_source and
+              "\n4\n" in ordinary_c_source and
+              "\n2/15\n" in ordinary_c_source and
+              ordinary_c_source.endswith("ORDINARY_C_EXAMPLE_END\n"),
+              ordinary_c_source)
+
         # Native entries retain the exact interpreted source procinfo used by
         # help/example even after both package and top-level bindings are
         # rebound.  A same-basename cwd decoy catches accidental basename-only

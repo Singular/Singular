@@ -1095,6 +1095,27 @@ procinfo *iiInitSingularProcinfo(procinfov pi, const char *libname,
   return(pi);
 }
 
+static procinfov iiCloneSingularProcinfo(procinfov source)
+{
+  assume(source!=NULL);
+  assume(source->language==LANG_SINGULAR);
+
+  procinfov copy=(procinfov)idrecDataInit(PROC_CMD);
+  copy->libname=(source->libname==NULL)
+                  ? NULL : iiDupProcinfoName(source->libname);
+  copy->procname=(source->procname==NULL)
+                   ? NULL : iiDupProcinfoName(source->procname);
+  copy->pack=source->pack;
+  copy->language=LANG_SINGULAR;
+  copy->ref=1;
+  copy->is_static=source->is_static;
+  copy->trace_flag=source->trace_flag;
+  copy->data.s=source->data.s;
+  if (source->data.s.body!=NULL)
+    copy->data.s.body=omStrDup(source->data.s.body);
+  return copy;
+}
+
 /*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*-*/
 int iiAddCproc(const char *libname, const char *procname, BOOLEAN pstatic,
                BOOLEAN(*func)(leftv res, leftv v))
@@ -1132,6 +1153,19 @@ int iiAddCproc(const char *libname, const char *procname, BOOLEAN pstatic,
     if((pi->language == LANG_SINGULAR)
     ||(pi->language == LANG_NONE))
     {
+      procinfov singular_source=NULL;
+      if (pi->language==LANG_SINGULAR)
+      {
+        // Package and top-level identifiers may share this procinfo.  Preserve
+        // that long-standing C-procedure aliasing while retaining an owned
+        // copy of the interpreted source metadata for help and examples.
+        singular_source=iiCloneSingularProcinfo(pi);
+        if (pi->data.s.body!=NULL)
+        {
+          omFree((ADDRESS)pi->data.s.body);
+          pi->data.s.body=NULL;
+        }
+      }
       omfree(pi->libname);
       pi->libname = omStrDup(libname);
       omfree(pi->procname);
@@ -1140,7 +1174,7 @@ int iiAddCproc(const char *libname, const char *procname, BOOLEAN pstatic,
       pi->ref = 1;
       pi->is_static = pstatic;
       pi->data.o.function = func;
-      pi->data.o.singular_source = NULL;
+      pi->data.o.singular_source = singular_source;
     }
     else if(pi->language == LANG_C)
     {

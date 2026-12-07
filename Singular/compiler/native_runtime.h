@@ -93,8 +93,9 @@ inline package source_package(const char *library) {
 
 inline procinfov interpreted_source(procinfov source) {
   // A later native module may be loaded after an earlier one rebound the same
-  // library procedure. Follow only compiler-installed source links and reject
-  // ordinary C procedures, cycles, and unreasonably deep/corrupt chains.
+  // library procedure. Follow retained interpreted-source links from native or
+  // ordinary C replacements, and reject missing links, cycles, and
+  // unreasonably deep/corrupt chains.
   procinfov seen[32];
   int seen_count=0;
   while (source!=nullptr && source->language==LANG_C) {
