@@ -62,6 +62,10 @@ class CompileError(Exception):
     pass
 
 
+class BuildUnavailable(CompileError):
+    """The external native C++ toolchain cannot be used."""
+
+
 class CommandError(CompileError):
     """A command which ran to completion but rejected its inputs."""
 
@@ -3739,7 +3743,7 @@ def _record_identity(records):
 def _which(command):
     found = shutil.which(command)
     if not found:
-        raise CompileError(f"required build tool not found: {command}")
+        raise BuildUnavailable(f"required build tool not found: {command}")
     return str(Path(os.path.abspath(found)))
 
 
@@ -5060,7 +5064,13 @@ def load_build_configuration(cache, prefix, cxx, flags, stats):
                 save_json(path, refreshed)
                 stats["abi_snapshots_reused"] += 1
                 return refreshed
-        snapshot = probe_build_configuration(request)
+        try:
+            snapshot = probe_build_configuration(request)
+        except BuildUnavailable:
+            raise
+        except (CompileError, OSError) as exc:
+            raise BuildUnavailable(
+                f"native build configuration unavailable: {exc}") from exc
         save_json(path, snapshot)
         stats["abi_snapshots_created"] += 1
         return snapshot
@@ -5530,6 +5540,112 @@ def module_source(roots, export_prefix, aliases):
     return "\n".join(lines)+"\n"
 
 
+def _library_package_name(path):
+    """Reproduce iiConvName for an ordinary, identifier-named .lib file."""
+    match = re.match(r"[A-Za-z0-9_]*", Path(path).name)
+    stem = match.group(0) if match is not None else ""
+    package = stem[:1].upper()+stem[1:]
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", package):
+        raise CompileError(f"cannot derive Singular package name from {path}")
+    return package
+
+
+def _fallback_library_source(library, procedures, export_prefix, identity):
+    """Emit a loadable Singular library containing exact procinfo aliases."""
+    package = _library_package_name(library)
+    lines = [
+        "/////////////////////////////////////////////////////////////////////////////",
+        f'version="version native_fallback_{identity[:16]}.lib Dec_2026";',
+        'category="Miscellaneous";',
+        'info="interpreted aliases because native C++ build configuration is unavailable";',
+    ]
+    for counter in COMPILER_EXPORTS:
+        lines.append(f"proc {export_prefix}{counter}(){{return(0);}}")
+    lines += ["static proc mod_init()", "{", '  string sourceLibrary="";']
+    source = str(Path(library).resolve())
+    for start in range(0, len(source), 60):
+        lines.append("  sourceLibrary=sourceLibrary+"+
+                     json.dumps(source[start:start+60])+";")
+    lines.append(f'  if(!defined({package}) or typeof({package})!="package")'
+                 " { LIB(sourceLibrary); }")
+    for name in procedures:
+        exported = export_prefix+name
+        lines += [
+            f"  proc {exported}={package}::{name};",
+            f"  export({exported});",
+            f"  proc {exported}={package}::{name};",
+            f"  exportto(Top,{exported});",
+            "  print("+json.dumps(
+                f"// ** WARNING: {exported} is an interpreted alias because "
+                "native C++ build configuration is unavailable")+");",
+        ]
+    lines += ["}", ""]
+    return "\n".join(lines)
+
+
+def interpreted_build_fallback(cache, library, requested, library_index_value,
+                               args, error, stats):
+    """Return a cached .lib artifact when the native toolchain is unavailable."""
+    if args.strict:
+        raise error
+    procedures = []
+    for name in requested:
+        source = library_index_value["procedures"].get(name)
+        if source is None:
+            raise CompileError(f"procedure not found: {name}")
+        if source["private"]:
+            raise CompileError(
+                f"static procedure {name} cannot use an interpreted fallback")
+        if name in COMPILER_EXPORTS:
+            raise CompileError(f"procedure name is reserved by the compiler: {name}")
+        procedures.append(name)
+
+    message = str(error).strip()[:16384] or "native C++ build configuration is unavailable"
+    source_digest = file_digest(library)
+    fallback_id = digest([VERSION, "interpreted-build-fallback", str(library),
+                          source_digest, procedures, args.export_prefix])
+    directory = cache/"fallbacks"/fallback_id
+    module = directory/("native_fallback_"+fallback_id[:16]+".lib")
+    library_source = _fallback_library_source(
+        library, procedures, args.export_prefix, fallback_id)
+    failure = dict(stage="build-configuration", reason=message)
+    aliases = [dict(library=str(library), procedure=name, reason=message,
+                    mode="interpreted-procinfo-alias", language="LANG_SINGULAR",
+                    stage="build-unavailable") for name in procedures]
+    exports = [args.export_prefix+name for name in procedures]
+    warnings = ["WARNING: "+exported+
+                " is an interpreted alias, not native C++ "
+                "(native build unavailable: "+message+")" for exported in exports]
+    manifest = dict(
+        format=VERSION, cache_format=CACHE_FORMAT, module=str(module),
+        build="interpreted", abi=None, exports=exports, native_exports=[],
+        fallback_exports=exports, aliases=aliases, skipped=aliases,
+        compile_failures=[], infrastructure_failure=failure, procedures=[],
+        counter=args.export_prefix+"compilerCalls",
+        counters={name: args.export_prefix+name for name in COMPILER_EXPORTS},
+        requested=list(requested), entry_source=None, entry_object=None,
+        stats=dict(stats))
+    manifest_key = digest([fallback_id, failure])
+    manifest_path = directory/("manifest_"+manifest_key[:16]+".json")
+    with key_lock(cache, "fallback", fallback_id):
+        try:
+            current_source = module.read_text()
+        except (OSError, UnicodeError):
+            current_source = None
+        if current_source != library_source:
+            atomic(module, library_source)
+        try:
+            current_manifest = json.loads(manifest_path.read_text())
+        except (OSError, ValueError, UnicodeError):
+            current_manifest = None
+        if current_manifest != manifest:
+            save_json(manifest_path, manifest)
+    return dict(module=str(module), manifest=str(manifest_path), exports=exports,
+                native_exports=[], fallback_exports=exports, aliases=aliases,
+                skipped=aliases, compile_failures=[],
+                infrastructure_failure=failure, warnings=warnings, stats=stats)
+
+
 def _node_identity(node):
     return {"path": node["path"], "name": node["name"], "params": node["params"],
             "nominal_params": node.get("nominal_params", {}),
@@ -5596,8 +5712,12 @@ def build(args):
     if len(set(names))!=len(names):
         raise CompileError("public procedures in the closure have colliding export names")
 
-    configuration = load_build_configuration(cache, args.singular_prefix.resolve(),
-                                             args.cxx, args.cxxflag, stats)
+    try:
+        configuration = load_build_configuration(cache, args.singular_prefix.resolve(),
+                                                 args.cxx, args.cxxflag, stats)
+    except BuildUnavailable as exc:
+        return interpreted_build_fallback(
+            cache, Path(path), requested, library_index_value, args, exc, stats)
     compiler = configuration["compiler"]
     options = configuration["compile_options"]
     identities = configuration["identities"]

@@ -7,13 +7,15 @@ PROCEDURES:
  compilerSetup(driver,cache); configure an uninstalled translator and cache
  compileLib(library[,load]); compile supported public procedures, optionally load
  compileProc(library,procedure[,load]); compile one transitive closure
- loadCompiled(artifact); load a previously built dynamic module
+ loadCompiled(artifact); load a native module or interpreted fallback artifact
 NOTE: Originals are never replaced. Explicit public roots have prefix c_. Their
-transitive native call closures stay module-local. Compilation
-requires Linux, Python 3, a C++ compiler and installed libSingular development
-files. Unsupported public procedures, including procedures whose generated C++
-source is rejected, become c_ aliases with a warning. These fallbacks are
-ordinary interpreted procedure aliases, not C wrappers.
+transitive native call closures stay module-local. Native compilation requires
+Linux, Python 3, a C++ compiler and installed libSingular development files.
+Unsupported public procedures, including procedures whose generated C++ source
+is rejected, become c_ aliases with a warning. If the native C++ toolchain or
+its configuration is unavailable, every requested public root is returned in
+a loadable .lib fallback artifact. These fallbacks are ordinary interpreted
+procedure aliases, not C wrappers.
 ";
 
 proc compilerSetup(string driver, string cache)
@@ -87,8 +89,8 @@ NOTE: Attempts every public procedure. The printed JSON report lists exports,
 native_exports, fallback_exports, compile_failures and cache statistics.
 Fallback exports are LANG_SINGULAR aliases and do not contribute to
 native-wrapper counters. A procedure-object rejection prunes only exports whose
-transitive native closure requires that object; infrastructure and link errors
-still fail the build.
+transitive native closure requires that object. An unavailable build
+configuration produces an all-interpreted fallback artifact.
 Original procedures are never replaced; loaded exports have prefix c_."
 {
   return(nativeCompile(library,"",#));
@@ -109,8 +111,9 @@ selected explicitly. An explicitly selected static root must compile completely.
 
 proc loadCompiled(string artifact)
 "USAGE: loadCompiled(artifact); artifact is a path returned by compileLib/compileProc
-NOTE: Load only trusted native modules. This adds c_ entries but does not patch
-original library procedures. Use LIB(artifact) equivalently."
+NOTE: Load only trusted compiler artifacts. This loads either a native module or
+an interpreted fallback library, adding c_ entries without patching originals.
+Use LIB(artifact) equivalently."
 {
   LIB(artifact);
 }
