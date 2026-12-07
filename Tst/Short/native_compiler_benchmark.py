@@ -305,11 +305,12 @@ def instrument_compiler_counters(source, modules):
         identifiers = [counters[public] for _, public in COUNTER_EXPORTS]
         if any(IDENTIFIER.fullmatch(name) is None for name in identifiers):
             raise RuntimeError("invalid generated compiler counter identifier")
-        calls = identifiers[0]
-        values = '+"__"+'.join("string("+name+"())" for name in identifiers)
+        package = module["package"]
+        qualified = [package+"::"+name for name in identifiers]
+        values = '+"__"+'.join("string("+name+"())" for name in qualified)
         marker = COUNTER_PREFIX+str(slot)
         probes.append(
-            "if(defined("+calls+")){print("+json.dumps(marker+"__1__")+
+            "if(defined("+package+")){print("+json.dumps(marker+"__1__")+
             "+"+values+"+"+json.dumps("__END__")+");}else{print("+
             json.dumps(marker+"__0__0__0__0__0__END__")+");}\n")
     if not probes:
@@ -372,7 +373,7 @@ def extract_compiler_counters(raw, cleaned, modules):
 
 
 COUNTER_MODULE_IDENTITY_FIELDS = (
-    "library", "kind", "prefix", "counter_exports", "manifest", "module",
+    "library", "kind", "prefix", "package", "counter_exports", "manifest", "module",
 )
 
 
@@ -919,6 +920,9 @@ def treatment(args, source, called, counter_modules=None):
             # (Matrix and VecField are real examples). Quoting every package is
             # valid Singular syntax and avoids source-dependent parser errors.
             package = '`'+json.dumps(package)+'`'
+            module_package = Path(manifest["module"]).stem
+            module_package = module_package[0].upper()+module_package[1:]
+            module_package = '`'+json.dumps(module_package)+'`'
             bindings = []
             # "exports" also contains warned interpreter aliases for unsupported
             # public procedures.  They are useful to the user-facing compiler
@@ -934,9 +938,10 @@ def treatment(args, source, called, counter_modules=None):
                     continue  # branchTo requires the original LANG_SINGULAR body
                 if proc.get("parameters") == [["intargs", "args"]]:
                     continue  # narrowed integer specialization is not a generic substitute
-                bindings.append(package+"::"+name+"="+exported+";")
+                qualified = module_package+"::"+exported
+                bindings.append(package+"::"+name+"="+qualified+";")
                 if not proc["private"]:
-                    bindings.append("if(defined("+name+")){"+name+"="+exported+";}")
+                    bindings.append("if(defined("+name+")){"+name+"="+qualified+";}")
             # In particular, do not load modules which contain aliases only.
             # Explicitly selected static helpers still have native_exports and
             # are rebound in their package, but not into the public namespace.
@@ -953,11 +958,12 @@ def treatment(args, source, called, counter_modules=None):
                     "library": library,
                     "kind": record["kind"],
                     "prefix": prefix,
+                    "package": module_package,
                     "counters": {public: counters[public]
                                  for _, public in COUNTER_EXPORTS},
                 })
-            body = 'LIB '+json.dumps(manifest["module"])+";"+"".join(bindings)
-            hooks.append("if(defined("+package+") && !defined("+prefix+"compilerCalls)){"+body+"}")
+            body = 'load('+json.dumps(manifest["module"])+');'+"".join(bindings)
+            hooks.append("if(defined("+package+") && !defined("+module_package+")){"+body+"}")
     if not hooks:
         return source
     hook = "".join(hooks)
@@ -1013,6 +1019,7 @@ def treatment_module_identities(args, counter_modules, file_identity_cache=None)
             "library": expected["library"],
             "kind": expected["kind"],
             "prefix": expected["prefix"],
+            "package": expected["package"],
             "counter_exports": exported_counters,
             "manifest": file_identity(manifest_path),
             "module": file_identity(manifest["module"]),

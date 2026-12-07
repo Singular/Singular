@@ -60,6 +60,7 @@ class TreatmentTest(unittest.TestCase):
     def test_counter_probe_uses_lexical_terminator_and_is_untimed(self):
         modules = [{
             "library": "foo.lib", "kind": "public", "prefix": "nb_foo_",
+            "package": '`"Native_foo"`',
             "counters": {
                 "compilerCalls": "nb_foo_compilerCalls",
                 "compilerNativeCalls": "nb_foo_compilerNativeCalls",
@@ -69,7 +70,8 @@ class TreatmentTest(unittest.TestCase):
         }]
         source = 'print("$ in string"); // $ in comment\nprint(1);\n$\nprint(2);\n'
         treated = benchmark.instrument_compiler_counters(source, modules)
-        self.assertIn("print(1);\nif(defined(nb_foo_compilerCalls))", treated)
+        self.assertIn('print(1);\nif(defined(`"Native_foo"`))', treated)
+        self.assertIn('string(`"Native_foo"`::nb_foo_compilerCalls())', treated)
         self.assertIn("__SNATIVE_BENCH_COUNTER_D4F09E81__0__1__", treated)
         self.assertIn("__SNATIVE_BENCH_COUNTER_D4F09E81__0__0__0__0__0__0__END__", treated)
         self.assertIn("__END__\");}\n$\nprint(2);", treated)
@@ -187,6 +189,7 @@ class TreatmentTest(unittest.TestCase):
                 }]}
                 counter_modules.append({
                     "library": library, "kind": kind, "prefix": prefix,
+                    "package": '`'+json.dumps(module.stem[0].upper()+module.stem[1:])+'`',
                     "counters": counters,
                 })
             (output/"builds.json").write_text(json.dumps(builds))
@@ -701,10 +704,10 @@ class TreatmentTest(unittest.TestCase):
             counter_modules = []
             treated = benchmark.treatment(
                 args, source, {"foo.lib"}, counter_modules=counter_modules)
-            self.assertIn('LIB "/modules/native.so";', treated)
-            self.assertIn('`"Foo"`::fast=native_fast;', treated)
-            self.assertIn("if(defined(fast)){fast=native_fast;}", treated)
-            self.assertIn('`"Foo"`::hidden=native_hidden;', treated)
+            self.assertIn('load("/modules/native.so");', treated)
+            self.assertIn('`"Foo"`::fast=`"Native"`::native_fast;', treated)
+            self.assertIn('if(defined(fast)){fast=`"Native"`::native_fast;}', treated)
+            self.assertIn('`"Foo"`::hidden=`"Native"`::native_hidden;', treated)
             self.assertNotIn("if(defined(hidden))", treated)
             self.assertNotIn("aliases-only.so", treated)
             self.assertNotIn("native_special", treated)
@@ -713,6 +716,7 @@ class TreatmentTest(unittest.TestCase):
             self.assertNotIn("native_method", treated)
             self.assertEqual(counter_modules, [{
                 "library": "foo.lib", "kind": "helpers", "prefix": "native_",
+                "package": '`"Native"`',
                 "counters": {
                     "compilerCalls": "native_compilerCalls",
                     "compilerNativeCalls": "native_compilerNativeCalls",

@@ -1304,7 +1304,7 @@ print("RECOVERED"); print(a==2); print(native_numList(a,list(3,4))==9);
         # Unmodified real-library closure: rational-function differentiation,
         # parameter substitution, polynomial division, and borrowed list input.
         elliptic = compile_lib(ROOT/"Singular/LIB/ellipticcovers.lib", ["evaluateIntegral"], ["--strict"])
-        check(set(elliptic["native_exports"])=={"native_computeConstant", "native_evaluateIntegral"}, elliptic)
+        check(elliptic["native_exports"]==["native_evaluateIntegral"], elliptic)
         elliptic_manifest = json.loads(Path(elliptic["manifest"]).read_text())
         elliptic_code = "\n".join(Path(n["source"]).read_text() for n in elliptic_manifest["procedures"])
         check("sn_computeConstant_" in elliptic_code and "snative::number_diff" in elliptic_code and
@@ -1317,16 +1317,16 @@ print("RECOVERED"); print(a==2); print(native_numList(a,list(3,4))==9);
             for value in ["0", "1", "a", "1/a", "1/(1-a)", "1/(a^6*(1-a))",
                           "(1+a+a2)/(a3*(1-a))", "b/(a*(b-a))", "(a+b)/(a2*b3*(1-a)*(1-b))"]:
                 source += f"f={value}; saved=f;\n"
-                for call in ["computeConstant(f,a)", "computeConstant(f,b)", "evaluateIntegral(f,xs)"]:
+                for call in ["evaluateIntegral(f,xs)"]:
                     source += f"print({call}==native_{call});\n"
                     number_count += 1
                 source += 'print(f==saved); print(xs[1]==a and xs[2]==b);\n'
                 number_count += 2
-        singular(source, "1\n"*90)
-        print("ellipticcovers.lib: native computeConstant + evaluateIntegral closure, 90 comparisons")
+        singular(source, "1\n"*54)
+        print("ellipticcovers.lib: native evaluateIntegral with internal computeConstant closure, 54 comparisons")
         elliptic = compile_lib(ROOT/"Singular/LIB/ellipticcovers.lib",
                                ["evaluateIntegral", "permute", "propagator"], ["--strict"])
-        check(set(elliptic["native_exports"])=={"native_computeConstant", "native_evaluateIntegral",
+        check(set(elliptic["native_exports"])=={"native_evaluateIntegral",
                                                "native_permute", "native_propagator"} and not elliptic["aliases"], elliptic)
         native_manifest = json.loads(Path(elliptic["manifest"]).read_text())
         native_code = "\n".join(Path(n["source"]).read_text() for n in native_manifest["procedures"])
@@ -2354,11 +2354,10 @@ print("IDEAL_INDEX_RECOVERY");print(ncols(I)==2 and I[2]==0);''')
         check(manual.endswith("$"), "expected ellipticcovers termination marker")
         prelude = 'int tst_no_status=1; LIB "ellipticcovers.lib";\n'
         native_prelude = prelude+f'LIB "{elliptic["module"]}";\n'
-        native_prelude += 'Ellipticcovers::computeConstant=native_computeConstant; computeConstant=native_computeConstant;\n'
         native_prelude += 'Ellipticcovers::evaluateIntegral=native_evaluateIntegral; evaluateIntegral=native_evaluateIntegral;\n'
         native_prelude += 'Ellipticcovers::permute=native_permute; permute=native_permute;\n'
         native_prelude += 'Ellipticcovers::propagator=native_propagator; propagator=native_propagator;\n'
-        reference = singular(prelude+'\n'*5+manual[:-1])
+        reference = singular(prelude+'\n'*4+manual[:-1])
         actual = singular(native_prelude+manual[:-1]+'\nprint("NATIVE_COUNTER"); print(native_compilerCalls());')
         actual, count = actual.rsplit("NATIVE_COUNTER\n", 1)
         check(actual==reference and int(count.strip())>0, actual)
@@ -2602,15 +2601,18 @@ static proc decorate(string s){return(s[1,size(s)]+"!");}
 proc unsupported(string s){return(decorate(s));}
 ''')
         public = compile_lib(partial, ["entry"], ["--export-prefix", "c_"])
-        check(set(public["exports"])=={"c_entry","c_publicHelper"}, public)
+        check(public["exports"]==["c_entry"] and
+              {node["procedure"] for node in
+               json.loads(Path(public["manifest"]).read_text())["procedures"]}==
+              {"entry","publicHelper","hidden"}, public)
         all_public = compile_lib(partial, [], ["--export-prefix", "c_"])
-        check(set(all_public["exports"])==set(public["exports"])|{"c_unsupported"} and
+        check(set(all_public["exports"])=={"c_entry","c_publicHelper","c_unsupported"} and
               all_public["fallback_exports"]==["c_unsupported"] and
               [p["procedure"] for p in all_public["skipped"]]==["unsupported"], all_public)
         check(all_public["stats"]["objects_compiled"]==1, all_public) # module entrypoint only
         strict = subprocess.run(command(partial, [], ["--strict"]), capture_output=True, text=True, timeout=30)
         check(strict.returncode!=0 and "unsupported" in strict.stderr, strict)
-        singular(f'LIB "{public["module"]}"; print(c_entry(9)); print(c_publicHelper(4)); print(defined(c_hidden));', "10\n5\n0\n")
+        singular(f'LIB "{public["module"]}"; print(c_entry(9)); print(defined(c_publicHelper)); print(defined(c_hidden));', "10\n0\n0\n")
 
         alias_defaults_fixture = directory/"alias_defaults.lib"
         alias_defaults_fixture.write_text(
@@ -2660,7 +2662,7 @@ loadCompiled(artifact);
 print("LOADED"); print(c_mdouble(21)); print(c_msum(1,2,3)); print(mdouble(21));
 print(mdouble(21));
 string procModule=compileProc("{partial}","entry",1);
-print("PROCEDURE"); print(c_entry(3)); print(c_publicHelper(5)); print(defined(c_hidden));
+print("PROCEDURE"); print(c_entry(3)); print(defined(c_publicHelper)); print(defined(c_hidden));
 compileProc("{partial}","unsupported",1);
 print("ALIASED"); print(c_unsupported("works"));
 compileProc("{partial}","missing",1);
@@ -2668,7 +2670,7 @@ print("AFTER_FAILURE"); print(c_entry(3)); print(mdouble(21));
 '''
         ui_output = singular(ui)
         for expected in ["BUILD_ONLY\n0\n1021\n", "LOADED\n42\n6\n1021\n1021\n",
-                         "PROCEDURE\n4\n6\n0\n", "ALIASED\nworks!\n", "AFTER_FAILURE\n4\n1021\n"]:
+                         "PROCEDURE\n4\n0\n0\n", "ALIASED\nworks!\n", "AFTER_FAILURE\n4\n1021\n"]:
             check(expected in ui_output, ui_output)
         check("no module was loaded" in ui_output, ui_output)
         check("c_unsupported is an interpreted alias, not native C++" in ui_output, ui_output)

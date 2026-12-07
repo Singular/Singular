@@ -260,7 +260,7 @@ proc intmatDynamicCast(list source){return(intmat(source[1]));}
                 rejected.generate()
 
     def test_matrix_conversion_runtime_preserves_exact_values_only(self):
-        self.assertEqual(compiler.VERSION, "singular-native-v22")
+        self.assertEqual(compiler.VERSION, "singular-native-v23")
         runtime = (ROOT/"Singular/compiler/native_runtime.h").read_text()
         matrix_argument = runtime[
             runtime.index("class MatrixArgument {"):

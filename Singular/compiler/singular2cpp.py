@@ -26,7 +26,7 @@ import sys
 import tempfile
 
 HERE = Path(__file__).resolve().parent
-VERSION = "singular-native-v22"
+VERSION = "singular-native-v23"
 CACHE_FORMAT = "cache-v1"
 ABI_SNAPSHOT_FORMAT = "abi-snapshot-v3"
 ARTIFACT_RECEIPT_FORMAT = "artifact-receipt-v2"
@@ -5481,8 +5481,7 @@ def module_source(roots, export_prefix, aliases):
                   "  }", "}"]
     lines += ['extern "C" __attribute__((visibility("default"))) int mod_init(SModulFunctions *api) {']
     lines += ["  try {"]
-    native_names = [export_prefix+public for _, public, _ in counters]
-    native_names += [export_prefix+n["name"] for n in roots]
+    native_names = [export_prefix+n["name"] for n in roots]
     alias_names = [export_prefix+alias["procedure"] for alias in aliases]
     for i, alias in enumerate(aliases):
         lines.append(f"    snative::SourceProc retained_alias_{i}=snative::alias_source("+
@@ -5588,10 +5587,10 @@ def build(args):
             add_stats(stats, closure.stats)
     if not root_keys and not skipped:
         raise CompileError("no public procedures could be compiled")
-    # Public reachable helpers must also be callable from the interpreter.
-    # Static helpers remain internal unless explicitly selected as roots.
+    # Only explicit roots are interpreter entry points.  Their complete native
+    # call closure is still compiled and linked below, but reachable helpers
+    # remain implementation details unless independently requested as roots.
     exports = {key: nodes[key] for key in root_keys}
-    exports.update((key, node) for key, node in nodes.items() if not node["private"])
     roots = [exports[key] for key in sorted(exports)]
     names = [node["name"] for node in roots]+[entry["procedure"] for entry in skipped]
     if len(set(names))!=len(names):

@@ -140,14 +140,15 @@ def package_name(library):
 def inject_target(source, candidate, compiled):
     """Load one strict module and replace only its requested source root."""
     prefix = compiled["prefix"]
-    export = prefix+candidate["procedure"]
+    module_package = package_name(compiled["module"])
+    export = module_package+"::"+prefix+candidate["procedure"]
     package = package_name(candidate["library"])
     bindings = package+"::"+candidate["procedure"]+"="+export+";"
     if not candidate["private"]:
         bindings += ("if(defined("+candidate["procedure"]+")){"+
                      candidate["procedure"]+"="+export+";}")
-    hook = ("if(defined("+package+")){if(!defined("+prefix+"compilerCalls)){LIB "+
-            json.dumps(compiled["module"])+";}"+bindings+"}")
+    hook = ("if(defined("+package+")){if(!defined("+module_package+")){load("+
+            json.dumps(compiled["module"])+");}"+bindings+"}")
     tokens = [match for match in benchmark.LEX.finditer(source)
               if not match.group().startswith(("//", "/*"))]
     positions = []
@@ -187,7 +188,8 @@ def compile_target(args, candidate):
     expected_counters = {public for _, public in benchmark.COUNTER_EXPORTS}
     if not isinstance(counters, dict) or not expected_counters.issubset(counters):
         raise RuntimeError("strict target module has no complete compiler counters")
-    return {"prefix": prefix, "module": compiled["module"], "manifest": compiled["manifest"],
+    return {"prefix": prefix, "package": package_name(compiled["module"]),
+            "module": compiled["module"], "manifest": compiled["manifest"],
             "counters": counters, "stats": compiled["stats"],
             "seconds": time.perf_counter()-started}
 
@@ -502,6 +504,7 @@ def main():
             source = path.read_text()
             native_source = inject_target(source, candidate, compiled)
             counter_modules = [{"prefix": compiled["prefix"],
+                                "package": compiled["package"],
                                 "counters": compiled["counters"]}]
             native_source = benchmark.instrument_compiler_counters(
                 native_source, counter_modules)

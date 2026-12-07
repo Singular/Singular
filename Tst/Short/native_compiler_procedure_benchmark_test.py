@@ -77,14 +77,14 @@ class ProcedureBenchmarkTest(unittest.TestCase):
         candidate = {"library": "foo.lib", "procedure": "fast", "private": False}
         compiled = {"prefix": "nb_123abc_", "module": "/modules/fast.so"}
         treated = procedure_benchmark.inject_target(source, candidate, compiled)
-        self.assertEqual(treated.count('LIB "/modules/fast.so"'), 1)
-        self.assertIn('`"Foo"`::fast=nb_123abc_fast', treated)
-        self.assertIn("if(defined(fast)){fast=nb_123abc_fast;}", treated)
+        self.assertEqual(treated.count('load("/modules/fast.so")'), 1)
+        self.assertIn('`"Foo"`::fast=`"Fast"`::nb_123abc_fast', treated)
+        self.assertIn('if(defined(fast)){fast=`"Fast"`::nb_123abc_fast;}', treated)
         self.assertNotIn("ignored.lib\";if(defined(Foo)", treated)
 
         private = dict(candidate, procedure="helper", private=True)
         hidden = procedure_benchmark.inject_target(source, private, compiled)
-        self.assertIn('`"Foo"`::helper=nb_123abc_helper', hidden)
+        self.assertIn('`"Foo"`::helper=`"Fast"`::nb_123abc_helper', hidden)
         self.assertNotIn("defined(helper)", hidden)
 
     def test_pair_validation_near_band_and_summary(self):

@@ -1,5 +1,5 @@
 /////////////////////////////////////////////////////////////////////////////
-version="version compiler.lib 0.3 Oct_2026";
+version="version compiler.lib 0.4 Dec_2026";
 category="Miscellaneous";
 info="
 LIBRARY: compiler.lib  Opt-in native C++ library compiler (experimental)
@@ -8,7 +8,8 @@ PROCEDURES:
  compileLib(library[,load]); compile supported public procedures, optionally load
  compileProc(library,procedure[,load]); compile one transitive closure
  loadCompiled(artifact); load a previously built dynamic module
-NOTE: Originals are never replaced. Generated names have prefix c_. Compilation
+NOTE: Originals are never replaced. Explicit public roots have prefix c_. Their
+transitive native call closures stay module-local. Compilation
 requires Linux, Python 3, a C++ compiler and installed libSingular development
 files. Unsupported public procedures, including procedures whose generated C++
 source is rejected, become c_ aliases with a warning. These fallbacks are
@@ -99,8 +100,8 @@ RETURN: string, path of the compiled dynamic module
 NOTE: Compiles the entire reachable closure, or aliases an unsupported public
 root (including a source-local C++ object rejection) with a warning. The
 fallback is a LANG_SINGULAR procedure alias, while runtime fallback counters
-describe only real compiled wrappers. Public compiled helpers are also exported
-with c_. An explicitly selected static root must compile completely."
+describe only real compiled wrappers. Reachable helpers stay internal unless
+selected explicitly. An explicitly selected static root must compile completely."
 {
   if(procedure=="") { ERROR("procedure name must be nonempty"); }
   return(nativeCompile(library,procedure,#));
