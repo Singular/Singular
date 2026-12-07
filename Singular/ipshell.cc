@@ -62,6 +62,7 @@
 #include "Singular/maps_ip.h"
 #include "Singular/tok.h"
 #include "Singular/ipid.h"
+#include "Singular/ipid_hash.h"
 #include "Singular/identifier_alloc.h"
 #include "Singular/subexpr.h"
 #include "Singular/fevoices.h"
@@ -1464,6 +1465,7 @@ static BOOLEAN iiInternalExport (leftv v, int toLev)
       }
     }
     h=(idhdl)v->data;
+    idHashTopInvalidate();
     IDLEV(h)=toLev;
     if (keepring) rDecRefCnt(IDRING(h));
     iiNoKeepRing=FALSE;
@@ -1493,6 +1495,7 @@ BOOLEAN iiInternalExport (leftv v, int toLev, package rootpack)
   }
   else
   {
+    idHashTopInvalidate();
     IDLEV(h)=toLev;
     v->req_packhdl=rootpack;
     if (h==frompack->idroot)

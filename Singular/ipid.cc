@@ -32,6 +32,7 @@
 #include "Singular/attrib.h"
 #include "Singular/links/silink.h"
 #include "Singular/ipid.h"
+#include "Singular/ipid_hash.h"
 #include "Singular/identifier_alloc.h"
 #include "Singular/blackbox.h"
 #include "Singular/number2.h"
@@ -75,6 +76,8 @@ idhdl idrec::get(const char * s, int level)
 {
   assume(s!=NULL);
   assume((level>=0) && (level<=1000)); //not really, but if it isnt in that bounds..
+  idhdl indexed=NULL;
+  if (idHashTopLookup(this,s,level,FALSE,&indexed)) return indexed;
   idhdl h = this;
   idhdl found=NULL;
   int l;
@@ -107,6 +110,8 @@ idhdl idrec::get_level(const char * s, int level)
 {
   assume(s!=NULL);
   assume((level>=0) && (level<=1000)); //not really, but if it isnt in that bounds..
+  idhdl indexed=NULL;
+  if (idHashTopLookup(this,s,level,TRUE,&indexed)) return indexed;
   idhdl h = this;
   int l;
   const char *id_;
@@ -384,6 +389,7 @@ static idhdl enterid_impl(const char *s, int lev, int t, idhdl* root,
     }
   }
   *root = (*root)->set(s, lev, t, init);
+  idHashTopInserted(root,*root);
 #ifndef SING_NDEBUG
   checkall();
 #endif
@@ -525,6 +531,8 @@ void killhdl2(idhdl h, idhdl * ih, ring r)
   else if (IDDATA(h)!=NULL)
     s_internalDelete(IDTYP(h),IDDATA(h),r);
   IDDATA(h)=NULL;
+  // Must precede freeing IDID(h): the side index borrows identifier names.
+  idHashTopErasing(ih,h);
   //  general  -------------------------------------------------------------
   // now dechain it and delete idrec
   if (IDID(h)!=NULL) // OB: ?????
@@ -722,6 +730,7 @@ static int ipSwapId(idhdl tomove, idhdl &root1, idhdl &root2)
   /* add to root2 list */
   IDNEXT(tomove)=root2;
   root2=tomove;
+  idHashTopInvalidate();
   return FALSE;
 }
 

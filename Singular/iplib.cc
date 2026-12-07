@@ -11,6 +11,7 @@
 #include "misc/options.h"
 #include "Singular/identifier_alloc.h"
 #include "Singular/ipid.h"
+#include "Singular/ipid_hash.h"
 #include "polys/monomials/ring.h"
 #include "Singular/subexpr.h"
 #include "Singular/ipid.h"
@@ -636,6 +637,7 @@ static void iiCallLibProcEnd(idhdl save_ringhdl, ring save_ring)
     if ((hh!=NULL)&&(strcmp(IDID(hh)," tmpRing")==0))
     {
       rDecRefCnt(currRing);
+      idHashTopErasing(&IDROOT,hh);
       if (prev==NULL) IDROOT=hh->next;
       else prev->next=hh->next;
       omFree((ADDRESS)IDID(hh));

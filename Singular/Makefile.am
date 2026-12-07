@@ -52,6 +52,8 @@ SOURCES = \
    ipassign.cc\
    ipconv.cc\
    ipid.cc\
+   ipid_hash.cc\
+   ipid_hash.h\
    iplib.cc\
    ipprint.cc\
    ipshell.cc\
