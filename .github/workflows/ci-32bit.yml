@@ -45,7 +45,8 @@ jobs:
               ./autogen.sh
               mkdir _build-i386
               cd _build-i386
-              ../configure --enable-gfanlib --with-ntl --with-flint
+              ../configure --enable-gfanlib --enable-native-compiler \
+                --with-ntl --with-flint
               grep -qx "#define SIZEOF_LONG 4" _config.h
               make -j2
               file Singular/.libs/Singular | grep -q "ELF 32-bit.*Intel 80386"

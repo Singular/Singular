@@ -203,14 +203,23 @@ libparse_LDFLAGS = ${AM_LDFLAGS}
 
 include ${srcdir}/singular-libs
 
+if ENABLE_NATIVE_COMPILER
+nativecompilerlibrary = LIB/compiler.lib
+nativecompilerdir = ${datadir}/singular/compiler
+dist_nativecompiler_DATA = compiler/singular2cpp.py compiler/native_runtime.h table.h
+else
+nativecompilerlibrary =
+endif
+
 singularlibrarydir = ${datadir}/singular
-singularlibrary = $(SLIB0:%=LIB/%) $(SLIB1:%=LIB/%) $(PLIBS:%=LIB/%) $(SLIB2:%=LIB/%)
+singularlibrary = $(SLIB0:%=LIB/%) $(SLIB1:%=LIB/%) $(PLIBS:%=LIB/%) $(SLIB2:%=LIB/%) $(nativecompilerlibrary)
 nobase_dist_singularlibrary_DATA = LIB/tst.lib LIB/help.cnf ${singularlibrary}
 EXTRA_DIST = grammar.y libparse.ll make_alllib.sh make_grammar make_table \
              LIB/all.lib.tmpl singular-libs LIB/help.cnf LIB/.singularrc \
 	     LIB/COPYING links/slInit_Dynamic.cc gentable.cc \
 	     identifier_alloc.h identifier_alloc.inc lambda.inc scanner_lambda.h \
-	     scanner_lambda_pre.inc scanner_lambda.inc fevoices_lambda.inc
+	     scanner_lambda_pre.inc scanner_lambda.inc fevoices_lambda.inc \
+	     LIB/compiler.lib compiler/singular2cpp.py compiler/native_runtime.h
 
 singularalllibrarydir = ${datadir}/singular/LIB
 singularalllibrary = all.lib
@@ -257,4 +266,3 @@ MOD:
 
 echoLIBS:
 	@echo ${SLIB0} ${SLIB1} ${SLIB2} ${PLIBS}
-

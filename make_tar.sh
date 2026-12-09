@@ -13,6 +13,12 @@ export VERSION TARVERSION BUILD_DIR
 # sanity check
 if test -e $BUILD_DIR/singularconfig.h
 then
+if ! grep -q '^#define HAVE_NATIVE_COMPILER 1$' "$BUILD_DIR/singularconfig.h"
+then
+  echo "BUILD_DIR must be configured with --enable-native-compiler"
+  exit 1
+fi
+
 
 rm -rf singular-$VERSION
 git archive --prefix=singular-$VERSION/ HEAD |tar xf -

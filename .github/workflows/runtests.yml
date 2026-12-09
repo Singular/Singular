@@ -12,6 +12,7 @@ env:
 
 jobs:
   test:
+    name: ${{ matrix.label || format('{0} {1}', matrix.os, matrix.configflags) }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -19,8 +20,8 @@ jobs:
         ${{
           fromJSON(
             github.event_name == 'schedule'
-            && '{"include":[{"os":"macos-15","configflags":"--with-ntl --with-flint"}]}'
-            || '{"os":["ubuntu-latest","macos-latest"],"configflags":["","--with-ntl --with-flint","--without-ntl --with-flint"],"include":[{"os":"macos-26","configflags":"--with-ntl --with-flint"},{"os":"macos-26-intel","configflags":"--with-ntl --with-flint"}]}'
+            && '{"include":[{"os":"macos-15","configflags":"--with-ntl --with-flint","featureflags":"--enable-native-compiler"}]}'
+            || '{"os":["ubuntu-latest","macos-latest"],"configflags":["","--with-ntl --with-flint","--without-ntl --with-flint"],"featureflags":["--enable-native-compiler"],"include":[{"os":"macos-26","configflags":"--with-ntl --with-flint","featureflags":"--enable-native-compiler"},{"os":"macos-26-intel","configflags":"--with-ntl --with-flint","featureflags":"--enable-native-compiler"},{"os":"ubuntu-latest","configflags":"--with-ntl --with-flint","featureflags":"","label":"nocache"}]}'
           )
         }}
 
@@ -66,7 +67,7 @@ jobs:
           "$GITHUB_WORKSPACE/configure" --disable-omalloc
           make -C factory factory.h factoryconf.h
           make -C Singular libSingular_la-scanner.lo
-      - run: ./configure --prefix=$prefix --enable-gfanlib ${{ matrix.configflags }}
+      - run: ./configure --prefix=$prefix --enable-gfanlib ${{ matrix.featureflags }} ${{ matrix.configflags }}
       - run: make -j3
       - run: make check
       - run: make install
@@ -91,6 +92,10 @@ jobs:
       - name: Check interpreter input paths and exact diagnostics
         if: ${{ always() }}
         run: python3 Tst/Short/interpreter_correctness.py --singular "$prefix/bin/Singular"
+
+      - name: Check native C++ library compiler and persistent cache
+        if: ${{ always() && runner.os == 'Linux' && matrix.configflags == '--with-ntl --with-flint' && matrix.featureflags != '' }}
+        run: python3 Tst/Short/native_compiler_correctness.py --prefix "$prefix"
 
       - name: Run Tst/New/new.tst (if present)
         if: ${{ always() && runner.os == 'Linux' && matrix.configflags == '--with-ntl --with-flint' && hashFiles('Tst/New/new.tst') != '' }}
@@ -152,6 +157,7 @@ jobs:
         run: >-
           bash --login -eo pipefail -c
           './configure --prefix=/tmp/prefix --disable-shared --enable-gfanlib
+          --enable-native-compiler
           --disable-p-procs-dynamic --enable-p-procs-static
           --with-builtinmodules=gfanlib,gitfan,interval,loctriv,partialgb,syzextra,customstd,cohomo,subsets,freealgebra,systhreads
           --without-python --without-pythonmodule --disable-cf-inline'
@@ -191,7 +197,7 @@ jobs:
 
       - run: ./autogen.sh
 
-      - run: ./configure --prefix=$prefix --enable-gfanlib --with-ntl --with-flint
+      - run: ./configure --prefix=$prefix --enable-gfanlib --enable-native-compiler --with-ntl --with-flint
 
       - run: make -j"$(nproc)"
 
