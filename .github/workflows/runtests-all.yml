@@ -43,6 +43,7 @@ on:
 
 env:
   prefix: "/tmp/prefix"
+  SINGULAR_PR_NUMBER: ${{ github.event.inputs.pr_number }}
   SINGULAR_CHECKOUT_REF: ${{ github.event.inputs.pr_number != '' && format('refs/pull/{0}/merge', github.event.inputs.pr_number) || github.ref }}
 
 jobs:
@@ -71,7 +72,7 @@ jobs:
             cmake
 
       - run: ./autogen.sh
-      - run: ./configure --prefix=$prefix --enable-gfanlib --with-ntl --with-flint
+      - run: ./configure --prefix=$prefix --enable-gfanlib --enable-native-compiler --enable-identifier-lookup-cache --with-ntl --with-flint
       - run: make -j"$(nproc)"
       - run: make install
 
@@ -178,6 +179,20 @@ jobs:
             if [[ -f Short/scanner_file_io.py ]] && ! python3 Short/scanner_file_io.py --singular "$prefix/bin/Singular"; then
               failed=1
               failed_suites+=(Short/scanner_file_io.py)
+            fi
+
+            if [[ -f Short/native_compiler_correctness.py ]]; then
+              if ! python3 Short/native_compiler_correctness.py --prefix "$prefix"; then
+                failed=1
+                failed_suites+=(Short/native_compiler_correctness.py)
+              fi
+            elif [[ -n "$SINGULAR_PR_NUMBER" ]]; then
+              # An explicitly requested older PR may not contain this newer test.
+              echo "Skipping Short/native_compiler_correctness.py: not present in selected PR #$SINGULAR_PR_NUMBER"
+            else
+              echo "Missing required test: Short/native_compiler_correctness.py" >&2
+              failed=1
+              failed_suites+=(Short/native_compiler_correctness.py)
             fi
           fi
 

@@ -32,6 +32,7 @@
 
 #include "Singular/tok.h"
 #include "Singular/ipid.h"
+#include "Singular/ipid_hash.h"
 #include "Singular/ipshell.h"
 #include "Singular/subexpr.h"
 #include "Singular/links/silink.h"
@@ -1862,6 +1863,7 @@ BOOLEAN ssiOpen(si_link l, short flag, leftv u)
           if ((u!=NULL)&&(u->rtyp==IDHDL))
           {
             idhdl h=(idhdl)u->data;
+            idHashTopInvalidate();
             h->lev=0;
           }
           loop
